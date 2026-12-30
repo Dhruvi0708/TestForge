@@ -55,6 +55,7 @@ test('local fixture workflow, cross-browser evidence, cancellation and restart',
   const discovered = await wait(discovery, 'completed');
   assert(discovered.pages.some(page => page.path === '/missing-help' && page.status === 404), JSON.stringify(discovered.pages));
   assert(discovered.pages.some(page => page.path === '/signup' && page.elements.some(element => element.required)));
+  assert(discovered.pages.some(page => page.path === '/products' && page.elements.some(element => element.target?.value === 'Signup shortcut')));
   const drafts = await post(root + '/generate', { job: discovery.id });
   const good = drafts.find(test => test.name === 'Availability · /products');
   const broken = drafts.find(test => test.name === 'Availability · /missing-help');

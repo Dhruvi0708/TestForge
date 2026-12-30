@@ -17,5 +17,20 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
-      - run: npm run test:e2e
+      - name: Unit and local fixture integration
+        run: |
+          mkdir -p test-reports
+          xvfb-run -a node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-reports/integration.xml tests/*.test.mjs
+        env:
+          TESTFORGE_VERIFY_HEADED: "1"
+      - name: Dashboard acceptance
+        run: npm run test:e2e -- --reporter=line,junit
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_FILE: test-reports/dashboard.xml
+      - name: Upload quality reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testforge-reports
+          path: test-reports/*.xml
+          if-no-files-found: ignore

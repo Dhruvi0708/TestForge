@@ -5,3 +5,4 @@ public/app.css
 public/dashboard.js
 test-results/
 playwright-report/
+test-reports/

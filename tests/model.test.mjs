@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { definition, generate, localUrl } from '../src/model.mjs';
 import { exportScript } from '../src/export.mjs';
+import { draftFromInstructions } from '../src/instructions.mjs';
 
 test('target validation requires a trusted loopback origin with an explicit port', () => {
   assert.equal(localUrl('http://127.0.0.1:3471/login').pathname, '/login');
@@ -28,4 +29,11 @@ test('generator distinguishes observations and reviewable constraints', () => {
   assert.equal(boundary.origin, 'inferred');
   assert.equal(boundary.steps[1].value, '17');
   assert.match(exportScript(boundary), /rangeUnderflow/);
+});
+
+test('instruction drafts accept the QA grammar and reject foreign paths or arbitrary code', () => {
+  const draft = draftFromInstructions('Product smoke', 'Visit /products\nWait for testid "product-list"\nExpect URL /products\nExpect no console errors\nFill label "Name" with "demo"');
+  assert.deepEqual(draft.steps.map(step => step.type), ['navigate', 'visible', 'url', 'consoleClean', 'fill']);
+  assert.throws(() => draftFromInstructions('Invalid', 'Visit //example.test'));
+  assert.throws(() => draftFromInstructions('Invalid', 'Execute document.cookie'));
 });

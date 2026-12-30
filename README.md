@@ -45,3 +45,5 @@ npm run test:e2e
 ## Scope
 
 TestForge is designed for one local operator testing trusted, authorized loopback sites. [Security model](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Feature tracker](docs/FEATURE_TRACKER.md) · [Next steps](docs/NEXT_STEPS.md)
+
+Use the [advanced testing guide](docs/ADVANCED_TESTING.md) for API collections, visual baselines, accessibility scans, portable suite exports, investigation and CI quality gates.

@@ -40,3 +40,36 @@ test('review generated tests, run fixture and download evidence from the dashboa
   await failed.getByRole('link', { name: 'Report' }).click();
   expect((await evidence).suggestedFilename()).toBe('testforge-report.md');
 });
+
+test('API and quality studios persist real fixture results from the dashboard', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Advanced fixture');
+  await page.getByRole('button', { name: 'Create project' }).click();
+  await expect(page.getByRole('heading', { name: 'Connect an environment' })).toBeVisible();
+  await page.getByLabel('Name', { exact: true }).fill('Quality fixture');
+  await page.getByLabel('Loopback URL').fill('http://127.0.0.1:3474');
+  await page.getByLabel('I own this site or have permission to test it').check();
+  await page.getByRole('button', { name: 'Add environment' }).click();
+  await expect(page.getByRole('heading', { name: 'Quality fixture' })).toBeVisible();
+  await page.getByRole('button', { name: 'API Studio' }).click();
+  await page.getByRole('button', { name: 'New collection' }).click();
+  await page.getByLabel('Collection name').fill('Fixture health');
+  await page.getByRole('button', { name: 'Save collection' }).click();
+  await page.getByRole('button', { name: 'Queue API run' }).click();
+  const result = page.getByRole('row').filter({ hasText: 'GET Read fixture health' });
+  await expect(result.getByText('passed', { exact: true })).toBeVisible({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Visual & A11y' }).click();
+  await page.getByLabel('Path', { exact: true }).fill('/quality-example');
+  await page.getByRole('button', { name: 'Queue scan' }).click();
+  await expect(page.getByText('awaiting-baseline', { exact: true })).toBeVisible({ timeout: 15000 });
+  await page.getByText('Compare images').click();
+  await expect(page.getByRole('img', { name: 'Current capture for /quality-example' })).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Approve as baseline' }).click();
+  await expect(page.getByRole('link', { name: 'Open snapshot' })).toBeVisible();
+  await page.getByLabel('Scan type').selectOption('accessibility');
+  await page.getByLabel('Path', { exact: true }).fill('/quality-example');
+  await page.getByRole('button', { name: 'Queue scan' }).click();
+  await expect(page.getByRole('cell', { name: 'image-alt', exact: true })).toBeVisible({ timeout: 15000 });
+});

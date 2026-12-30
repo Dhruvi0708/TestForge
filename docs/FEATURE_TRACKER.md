@@ -10,3 +10,14 @@
 | Analytics | Pass rate, duration, browser comparison, category counts, route coverage, recent failures and case search |
 | Developer setup | Fixture, demo seeding CLI, CI, container setup, MIT license |
 | Hosted operation | Out of scope for this local release. See the security model for prerequisites. |
+| API Studio | Persistent collections and history, five methods, variable references, timed schema and status checks. Fixture integration tests cover permissions, redaction, redirects and persistence. |
+| Visual regression | Pixelmatch comparison, pixel budget, versioned approved captures, diff view and JSON report. Fixture integration tests cover unchanged and changed images, reapproval and restart. |
+| Accessibility | axe-core severity, selectors, remediation and JSON reports. Fixture integration test finds the intentional missing alternative text. |
+| Suite export | ZIP with scripts, browser projects and setup. Integration test extracts and executes matching scenarios in Chromium and Firefox. |
+| History and debugging | Stored signatures, comparable mixed outcomes, Browser Battle, and validated locator suggestions. Fixture tests cover a failure/pass/failure sequence and stale suggestion rejection. |
+| Failure investigator | Offline rules and opt-in Ollama or HTTPS OpenAI-compatible analysis. Local mock verifies allowlisted metadata. Live provider credentials were not used. |
+| Recorder | Browser actions captured as drafts with credential-field suppression. Integration tests exercise trusted interaction capture and suppression in Chromium. The headed desktop workflow requires a local display. |
+| Instructions | Controlled language produces validated drafts. Tests cover valid instructions, rejected inputs and portable asynchronous URL assertions. |
+| CLI and reports | API, visual and accessibility commands; JSON/JUnit quality gates; CI report artifacts. Fixture integration tests exercise API CLI success and failure exit codes. |
+| Retention | Preview and user-confirmed cleanup for older browser and visual artifacts. Tests protect approved baselines, recent files and active runs. |
+| Follow-up | Broader accessibility name coverage and recovery across host crashes; Docker Compose runtime verification. |

@@ -6,3 +6,5 @@
 - Playwright discovers pages by breadth-first traversal, extracts observable controls and emits minimal evidence metadata. Declarative rule generation produces drafts and tracks the basis of each assertion.
 - The API publishes durable events over SSE. Browser case records link to downloadable reports and artifacts. The dashboard computes analytics from persisted records.
 - The fixture listens on a separate loopback port. The CLI uses the same HTTP API as the dashboard.
+- API collections, environment variable references, visual baselines, scan results and diagnostic evidence use the existing versioned store. Browser and API jobs share the durable queue. API requests use a bounded direct HTTP client, and browser scans reuse the restricted Playwright context.
+- Browser attempts store a test revision and a comparison scope. Failure signatures and step evidence support historical comparisons and reviewable suggestions.
