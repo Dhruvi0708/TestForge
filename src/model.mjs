@@ -18,7 +18,7 @@ const locator = z.discriminatedUnion('by', [
 const target = { target: locator };
 export const step = z.discriminatedUnion('type', [
   z.object({ type: z.literal('navigate'), path }),
-  z.object({ type: z.literal('availability'), path }),
+  z.object({ type: z.enum(['availability', 'url']), path }),
   z.object({ type: z.enum(['visible', 'click']), ...target }),
   z.object({ type: z.enum(['fill', 'select']), ...target, value: z.string().max(1000) }),
   z.object({ type: z.literal('wait'), ms: z.number().int().min(1).max(3000) }),

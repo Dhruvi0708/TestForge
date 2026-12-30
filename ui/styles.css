@@ -10,7 +10,8 @@
   h2 { @apply mb-3 text-base font-semibold text-zinc-100; }
   h3 { @apply my-2 font-semibold; }
   a { @apply text-indigo-300 underline-offset-4 hover:underline; }
-  button, input, select { @apply min-h-8 rounded-md border border-zinc-700 bg-[#202129] px-3 py-1 text-sm text-zinc-100; }
+  button, input, select, textarea { @apply min-h-8 rounded-md border border-zinc-700 bg-[#202129] px-3 py-1 text-sm text-zinc-100; }
+  textarea { @apply mb-2 mt-1 block w-full font-mono; }
   button { @apply hover:border-indigo-400 hover:bg-[#27283a] disabled:cursor-not-allowed disabled:opacity-50; }
   :focus-visible { @apply outline outline-2 outline-offset-2 outline-indigo-400; }
   input[type="checkbox"] { @apply min-h-0 accent-indigo-400; }
@@ -53,6 +54,8 @@
   #notice[data-error="true"] { @apply border-red-400/50 bg-red-800/25 text-red-100; }
   .step { @apply mb-2 rounded-md border border-zinc-800 p-3; }
   .timeline { @apply max-h-[38rem] overflow-auto; }
+  .image-comparison { @apply mt-2 grid gap-3 md:grid-cols-3; }
+  .image-comparison img { @apply mt-1 w-full rounded border border-zinc-700; }
   @media (max-width: 640px) {
     body { display: block; }
     aside { position: static; width: 100%; height: auto; }

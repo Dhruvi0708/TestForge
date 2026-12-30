@@ -4,6 +4,7 @@ import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { classify, localUrl, routePath } from './model.mjs';
 import { sanitizeTrace } from './trace.mjs';
+import { attachRecorder, recordFinished } from './recorder.mjs';
 
 const actionTypes = new Set(['click', 'fill', 'select']);
 export const usesActions = test => test.steps.some(step => actionTypes.has(step.type));
@@ -18,6 +19,7 @@ function scopedUrl(input, base) {
 async function openPage(browser, base, options) {
   const context = await browser.newContext({
     serviceWorkers: 'block', acceptDownloads: false,
+    viewport: options.viewport,
     recordVideo: options.video ? { dir: join(options.directory, 'video-tmp'), size: { width: 960, height: 540 } } : undefined
   });
   const pending = new Set();
@@ -76,6 +78,56 @@ async function openPage(browser, base, options) {
   }
 }
 
+export async function withReadPage(job, signal, visit) {
+  signal.throwIfAborted();
+  const base = localUrl(job.url);
+  const browser = await playwright[job.options.engine].launch({ timeout: 10000 });
+  const stop = () => { void browser.close().catch(() => {}); };
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  budget.addEventListener('abort', stop, { once: true });
+  try {
+    budget.throwIfAborted();
+    const { page } = await openPage(browser, base, { event: () => {}, viewport: job.options.viewport });
+    const response = await page.goto(scopedUrl(job.options.path, base).href, { waitUntil: 'load', timeout: 7000 });
+    if (!response?.ok()) throw new Error('Scan requires a successful local page response');
+    const result = await visit(page);
+    budget.throwIfAborted();
+    return result;
+  } finally {
+    budget.removeEventListener('abort', stop);
+    await browser.close().catch(() => {});
+  }
+}
+
+export async function recordSession(job, signal, publish) {
+  signal.throwIfAborted();
+  const base = localUrl(job.url);
+  const browser = await playwright.chromium.launch({ headless: false, timeout: 10000 });
+  try {
+    signal.throwIfAborted();
+    const { page } = await openPage(browser, base, { event: () => {}, allowActions: true });
+    const snapshot = await attachRecorder(page, base, publish);
+    const response = await page.goto(scopedUrl(job.options.path, base).href, { timeout: 7000, waitUntil: 'load' });
+    if (!response?.ok()) throw new Error('Recorder requires a successful local page response');
+    if (!signal.aborted && !page.isClosed()) {
+      await new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          page.off('close', done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 120000);
+        page.once('close', done);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    }
+    return !signal.aborted || signal.reason === recordFinished ? snapshot() : [];
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
 function locate(page, target) {
   switch (target.by) {
     case 'role': return page.getByRole(target.role, { name: target.value, exact: true });
@@ -86,11 +138,14 @@ function locate(page, target) {
 }
 
 async function inspectPage(page, base) {
-  const elements = await page.locator('a[href],button,input:not([type=hidden]),textarea,select,[role=button],form').evaluateAll(nodes =>
+  const candidates = page.locator('a[href],button,input:not([type=hidden]),textarea,select,[role=button],form');
+  const elements = await candidates.evaluateAll(nodes =>
     nodes.slice(0, 200).map(node => {
       const tag = node.localName;
       const inputType = node.getAttribute('type') || (tag === 'input' ? 'text' : '');
-      const label = node.getAttribute('aria-label') || Array.from(node.labels || [], item => item.textContent).join(' ');
+      const referenced = (node.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+        .map(id => node.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim();
+      const label = referenced || node.getAttribute('aria-label') || Array.from(node.labels || [], item => item.textContent).join(' ');
       const role = node.getAttribute('role') || ({ a: 'link', button: 'button', select: 'combobox', textarea: 'textbox' })[tag];
       const value = (label || node.textContent || '').replace(/\s+/g, ' ').trim();
       const testId = node.getAttribute('data-testid');
@@ -106,8 +161,21 @@ async function inspectPage(page, base) {
     })
   );
   const links = new Map();
-  for (const element of elements) {
+  let fallbackBudget = 20;
+  for (const [index, element] of elements.entries()) {
     if (element.target && await locate(page, element.target).count() !== 1) element.target = null;
+    if (!element.target && element.visible && element.tag !== 'form' && fallbackBudget > 0) {
+      fallbackBudget--;
+      const snapshot = await candidates.nth(index).ariaSnapshot({ timeout: 300 }).catch(() => '');
+      const match = /^- (link|button|textbox|checkbox|combobox) ("(?:[^"\\]|\\.)*")/.exec(snapshot);
+      if (match) {
+        try {
+          const value = JSON.parse(match[2]);
+          const target = { by: 'role', role: match[1], value };
+          if (value.length <= 100 && await locate(page, target).count() === 1) element.target = target;
+        } catch { /* Unsupported snapshot name */ }
+      }
+    }
     if (!element.href) continue;
     try {
       const url = scopedUrl(element.href, new URL(page.url(), base));
@@ -118,6 +186,24 @@ async function inspectPage(page, base) {
     } catch { continue; }
   }
   return { elements: elements.map(({ href, ...element }) => element), links: [...links.values()] };
+}
+
+async function suggestLocator(page, base, step) {
+  if (!step.target || await locate(page, step.target).count() !== 0) return;
+  const words = value => new Set(value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const original = words(step.target.value);
+  const { elements } = await inspectPage(page, base);
+  const allowed = elements.filter(element => element.target && element.visible &&
+    (step.target.by !== 'role' || (element.target.by === 'role' && element.target.role === step.target.role)) &&
+    (step.type !== 'fill' || (['input','textarea'].includes(element.tag) && element.inputType !== 'password')) &&
+    (step.type !== 'select' || element.tag === 'select'));
+  const scored = allowed.map(({ target }) => {
+    const other = words(target.value);
+    const common = [...original].filter(word => other.has(word)).length;
+    return { target, score: common / new Set([...original, ...other]).size };
+  }).filter(item => item.score >= 2 / 3).sort((a, b) => b.score - a.score);
+  const [best, second] = scored;
+  if (best && (!second || best.score > second.score) && await locate(page, best.target).isVisible()) return best.target;
 }
 
 export async function discover(job, signal, event, savePage) {
@@ -179,6 +265,7 @@ export async function executeSteps(page, issues, base, test, event) {
       case 'wait': await page.waitForTimeout(step.ms); break;
       case 'visible': await expect(target).toBeVisible({ timeout: 4000 }); break;
       case 'text': await expect(target).toContainText(step.value, { timeout: 4000 }); break;
+      case 'url': await expect(page).toHaveURL(scopedUrl(step.path, base).href, { timeout: 4000 }); break;
       case 'invalid':
         if (!await target.evaluate((node, reason) => node.validity?.[reason] === true, step.reason))
           throw new Error(`Expected native validity flag: ${step.reason}`);
@@ -204,6 +291,7 @@ export async function runCase(job, test, engine, directory, signal, event) {
   let browser, context, page, issues, timer;
   let timedOut = false;
   let hasTimeline = false;
+  let activeStep;
   const abort = () => { void browser?.close().catch(() => {}); };
   signal.addEventListener('abort', abort, { once: true });
   try {
@@ -217,11 +305,23 @@ export async function runCase(job, test, engine, directory, signal, event) {
       await context.tracing.start({ screenshots: false, snapshots: false, sources: false });
       hasTimeline = true;
     }
-    await executeSteps(page, issues, base, test, event);
+    await executeSteps(page, issues, base, test, (type, data) => {
+      if (type === 'step-start') activeStep = data.index;
+      if (type === 'step-pass') activeStep = undefined;
+      event(type, data);
+    });
   } catch (error) {
     result.status = signal.aborted ? 'cancelled' : 'failed';
     const firstLine = String(error.message).split('\n')[0].replace(/\x1b\[[0-9;]*m/g, '');
     result.category = timedOut ? 'timeout' : classify(firstLine);
+    if (activeStep !== undefined) {
+      const { type, path } = test.steps[activeStep];
+      result.failedStep = { index: activeStep, type, path };
+      if (page && !signal.aborted && !timedOut) {
+        const target = await suggestLocator(page, base, test.steps[activeStep]).catch(() => undefined);
+        if (target) result.locatorSuggestion = { index: activeStep, target };
+      }
+    }
     result.error = timedOut ? 'Execution timed out' :
       /^(HTTP \d+ during|Expected native validity flag:|Console errors:|Network errors:)/.test(firstLine) ?
         firstLine.slice(0, 180) : `${result.category} failure during browser execution`;

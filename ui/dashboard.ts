@@ -1,12 +1,18 @@
 type RecordId = { id: string; created: string };
 type Project = RecordId & { name: string };
-type Environment = Project & { url: string };
+type Environment = Project & { url: string; variables?: Record<string, { kind: string; value: string }> };
+type Collection = Project & { requests: unknown[] };
+type ApiResult = RecordId & { job: string; name: string; method: string; status: string; httpStatus?: number; duration: number; checks: Array<{ name: string; passed: boolean }>; error?: string };
 type Locator = { by: string; role?: string; value: string };
 type Step = { type: string; path?: string; target?: Locator; value?: string; ms?: number; reason?: string };
 type Scenario = Project & { steps: Step[]; origin: string; approved: boolean };
 type Suite = Project & { tests: string[] };
-type Job = RecordId & { kind: string; status: string; url: string; error?: string; caseCount?: number };
-type Result = RecordId & { job: string; name: string; test: string; engine: string; status: string; category?: string; duration?: number; attempt: number; error?: string; artifacts?: string[] };
+type Quality = { status: string; difference?: number; maxDifference?: number; pixels?: number; files?: string[]; count?: number; manualReview?: number; error?: string;
+  violations?: Array<{ rule: string; impact: string; description: string; help: string; affected: number; nodes: Array<{ target: string }> }> };
+type Job = RecordId & { kind: string; status: string; url: string; error?: string; caseCount?: number; draft?: string;
+  options?: { path?: string; engine?: string; name?: string }; outcome?: Quality; baseline?: { job: string; version: number } };
+type Result = RecordId & { job: string; name: string; test: string; engine: string; status: string; category?: string; duration?: number; attempt: number; error?: string; artifacts?: string[];
+  locatorSuggestion?: { index: number; target: Locator } };
 type Page = { job: string; path: string; status: number; elements: Array<{ tag: string; target?: Locator }>; issues: { console: unknown[]; network: unknown[] } };
 type TimelineEvent = { at: string; type: string; payload: { result?: string } };
 type Data = { project: Project; environments: Environment[]; tests: Scenario[]; suites: Suite[]; jobs: Job[]; results: Result[]; pages: Page[] };
@@ -15,7 +21,7 @@ const main = document.querySelector<HTMLElement>('#main')!;
 const notice = document.querySelector<HTMLElement>('#notice')!;
 const nav = document.querySelector<HTMLElement>('#navigation')!;
 const projectSelect = document.querySelector<HTMLSelectElement>('#projects')!;
-const tabs = ['Overview', 'Environments', 'Discovery', 'Tests', 'Suites', 'Runs'] as const;
+const tabs = ['Overview', 'Environments', 'Discovery', 'Tests', 'Suites', 'Runs', 'API Studio', 'Visual & A11y', 'Insights'] as const;
 let tab: typeof tabs[number] = 'Overview';
 let selected = localStorage.getItem('testforge-project') || '';
 let projects: Project[] = [];
@@ -69,6 +75,13 @@ function input(value = '', type = 'text') {
   const node = el('input');
   node.type = type;
   node.value = value;
+  return node;
+}
+function jsonInput(value: unknown) {
+  const node = el('textarea');
+  node.rows = 10;
+  node.spellcheck = false;
+  node.value = JSON.stringify(value, null, 2);
   return node;
 }
 function select(values: Array<[string, string]>, selectedValue?: string) {
@@ -197,6 +210,17 @@ function overview() {
     categories.set(category, (categories.get(category) || 0) + 1);
   }
   const title = input(project.name);
+  const days = input('30', 'number');
+  const cleanupState = el('p', '', 'muted');
+  const cleanup = async (confirmed: boolean) => {
+    const result = await api<{ files: number; bytes: number; failed: number }>(projectPath() + '/artifact-cleanup', 'POST',
+      { days: days.valueAsNumber, confirmed });
+    const label = `${result.files} artifacts · ${Math.ceil(result.bytes / 1024)} KiB` + (result.failed ? ' · ' + result.failed + ' unavailable' : '');
+    if (confirmed) {
+      await load();
+      notify('Cleanup complete · ' + label, Boolean(result.failed));
+    } else cleanupState.textContent = 'Eligible for removal · ' + label;
+  };
   main.append(metrics,
     panel('Browser comparison', table(['Browser', 'Passed', 'Failed'], ['chromium','firefox','webkit'].map(engine => [
       engine, String(assessed.filter(result => result.engine === engine && result.status === 'passed').length),
@@ -204,6 +228,10 @@ function overview() {
     ]), 'No results')),
     panel('Failure categories', table(['Category', 'Count'], [...categories].map(([category, count]) => [category, String(count)]), 'No failed cases')),
     panel('Recent failures', resultsTable(failures.slice(0, 8))),
+    panel('Artifact retention', fields(field('Keep artifacts for (days)', days),
+      button('Preview cleanup', () => cleanup(false)), button('Remove expired artifacts', async () => {
+        if (confirm('Permanently remove eligible artifacts? Run records and approved baselines are retained.')) await cleanup(true);
+      })), cleanupState),
     panel('Project settings', fields(field('Project name', title), button('Save name', async () => {
       await api(projectPath(), 'PATCH', { name: title.value });
       await load();
@@ -225,7 +253,17 @@ function environments() {
     }, 'primary'));
   }
   main.append(panel('Connect an environment', editor()));
-  for (const environment of environments) main.append(panel(environment.name, editor(environment)));
+  for (const environment of environments) {
+    const variables = jsonInput(environment.variables || {});
+    const settings = el('details');
+    settings.append(el('summary', 'API variables'), el('p', 'Use {"kind":"value","value":"demo"} for ordinary values and {"kind":"secret","value":"TESTFORGE_SECRET_KEY"} to reference a server environment variable.', 'muted'),
+      field('Variables by name (JSON)', variables), button('Save API variables', async () => {
+        await api('/environments/' + environment.id + '/variables', 'PUT', JSON.parse(variables.value));
+        await load();
+        notify('Variables saved');
+      }));
+    main.append(panel(environment.name, editor(environment), settings));
+  }
 }
 function environmentSelect() {
   return select(current().environments.map(item => [item.id, item.name + ' · ' + item.url]));
@@ -259,7 +297,7 @@ function discovery() {
   }
 }
 
-const stepTypes = ['navigate','availability','click','fill','select','wait','visible','text','invalid','consoleClean','networkClean'];
+const stepTypes = ['navigate','availability','url','click','fill','select','wait','visible','text','invalid','consoleClean','networkClean'];
 function builder(existing?: Scenario) {
   const title = input(existing?.name || '');
   const list = el('div');
@@ -284,7 +322,7 @@ function builder(existing?: Scenario) {
       const role = select(['link','button','textbox','checkbox','combobox'].map(item => [item, item]), source.target?.role);
       const target = input(source.target?.value || '');
       const reason = select(['valueMissing','tooShort','tooLong','typeMismatch','rangeUnderflow','rangeOverflow'].map(item => [item, item]), source.reason);
-      if (['navigate','availability'].includes(kind.value)) options.append(field('Path', path));
+      if (['navigate','availability','url'].includes(kind.value)) options.append(field('Path', path));
       if (kind.value === 'wait') options.append(field('Milliseconds', ms));
       if (['visible','click','fill','select','text','invalid'].includes(kind.value)) {
         const roleField = field('Role', role);
@@ -337,8 +375,44 @@ function tests() {
   filtered(search, update);
   state.onchange = update;
   update();
+  const instructions = button('Draft from instructions', () => {
+    const title = input();
+    const text = el('textarea');
+    text.rows = 5;
+    text.placeholder = 'Visit /products\nWait for testid "product-list"\nExpect no console errors';
+    editor.replaceChildren(panel('Draft from instructions', field('Test name', title), field('One instruction per line', text),
+      button('Create draft', async () => {
+        const draft = await api<Scenario>(projectPath() + '/tests/from-instructions', 'POST', { name: title.value, instructions: text.value });
+        await load();
+        notify('Draft created for review: ' + draft.name);
+      }, 'primary')));
+  });
   main.append(panel('Test library', fields(field('Search tests', search), field('State', state),
-    button('New test', () => editor.replaceChildren(builder()), 'primary')), content), editor);
+    button('New test', () => editor.replaceChildren(builder()), 'primary'), instructions), content), editor);
+  if (current().environments.length) {
+    const environment = environmentSelect();
+    const testName = input();
+    const path = input('/');
+    const permission = check('I authorize interactions and writes using synthetic data');
+    const recordings = current().jobs.filter(job => job.kind === 'recording').slice(0, 8);
+    main.append(panel('Record browser interactions', el('p', 'Opens Chromium on the TestForge host for up to two minutes. Finish the session to create a draft.', 'muted'),
+      fields(field('Recording environment', environment), field('Recording name', testName), field('Starting path', path), permission.label,
+        button('Start recording', async () => {
+          await api(projectPath() + '/recordings', 'POST', { environment: environment.value, path: path.value, name: testName.value, authorizedActions: permission.control.checked });
+          await load();
+        })),
+      ...recordings.map(job => {
+        const session = row(el('span', job.options?.name || 'Recording'), badge(job.status));
+        if (job.status === 'running') session.append(button('Finish and save draft', async () => {
+          await api('/jobs/' + job.id + '/finish-recording', 'POST');
+          await load();
+        }, 'primary'));
+        if (['running', 'queued'].includes(job.status)) session.append(cancel(job));
+        if (job.draft) session.append(el('span', 'Draft saved to test library', 'muted'));
+        if (job.error) session.append(el('span', job.error, 'muted'));
+        return session;
+      })));
+  }
 }
 function selections(tests: Scenario[], ids: string[] = []) {
   const controls = tests.map(test => ({ id: test.id, ...check(test.name, ids.includes(test.id)) }));
@@ -357,15 +431,157 @@ function suites() {
         await load();
       }, 'primary')));
   };
+  const engines = ['chromium', 'firefox', 'webkit'].map(engine => ({ engine, ...check(engine, true) }));
+  const timeout = input('15000', 'number');
+  const exportLinks = new Map<string, HTMLAnchorElement>();
+  const updateExports = () => {
+    const selectedEngines = engines.filter(engine => engine.control.checked).map(engine => engine.engine).join(',');
+    const seconds = timeout.valueAsNumber;
+    for (const [key, anchor] of exportLinks) {
+      anchor.hidden = !selectedEngines || seconds < 2000 || seconds > 60000 || !Number.isInteger(seconds);
+      anchor.href = '/api/suites/' + key + '/export?' + new URLSearchParams({ engines: selectedEngines, timeout: timeout.value });
+    }
+  };
+  engines.forEach(engine => { engine.control.onchange = updateExports; });
+  timeout.oninput = updateExports;
   main.append(panel('Reusable suites', row(button('New suite', () => showEditor(), 'primary')),
+    fields(field('Export timeout (ms)', timeout), ...engines.map(engine => engine.label)),
     table(['Suite', 'Tests', 'Actions'], current().suites.map(suite => [suite.name, String(suite.tests.length), row(
       button('Edit', () => showEditor(suite)),
+      ...(suite.tests.length && suite.tests.every(key => current().tests.some(test => test.id === key && test.approved)) ? [
+        (() => { const anchor = link('Export ZIP', ''); exportLinks.set(suite.id, anchor); return anchor; })()
+      ] : [el('span', 'Approve all tests to export', 'muted')]),
       button('Delete', async () => { if (confirm('Delete this suite?')) { await api('/suites/' + suite.id, 'DELETE'); await load(); } })
     )]), 'No suites')), editor);
+  updateExports();
 }
 
 function cancel(job: Job) {
   return button('Cancel', async () => { await api('/jobs/' + job.id + '/cancel', 'POST'); await load(); notify('Cancellation requested'); });
+}
+function apiStudio() {
+  const workspace = panel('Collections', el('p', 'Loading collections…', 'muted'));
+  main.append(workspace);
+  void api<{ collections: Collection[]; results: ApiResult[] }>(projectPath() + '/api-studio').then(({ collections, results }) => {
+    if (!workspace.isConnected) return;
+    const editor = el('div');
+    const history = el('div');
+    const target = environmentSelect();
+    const choice = select(collections.map(collection => [collection.id, collection.name]));
+    const writes = check('Authorize writes for this run');
+    const edit = (collection?: Collection) => {
+      const title = input(collection?.name || '');
+      const requests = jsonInput(collection?.requests || [{ name: 'Read fixture health', method: 'GET', path: '/api/health', headers: {}, query: {}, expect: { status: 200 } }]);
+      editor.replaceChildren(panel(collection ? 'Edit collection' : 'New collection',
+        fields(field('Collection name', title)),
+        el('p', 'Each request accepts method, path, headers, query, body and expect. Use {{NAME}} for variables and expect.schema for a JSON response schema.', 'muted'),
+        field('Requests (JSON)', requests),
+        button('Save collection', async () => {
+          await api(collection ? '/collections/' + collection.id : projectPath() + '/collections', collection ? 'PUT' : 'POST',
+            { name: title.value, requests: JSON.parse(requests.value) });
+          await load();
+        }, 'primary')));
+    };
+    workspace.replaceChildren(el('h2', 'Collections'), row(button('New collection', () => edit(), 'primary')),
+      table(['Collection', 'Requests', 'Actions'], collections.map(collection => [
+        collection.name, String(collection.requests.length), row(button('Edit', () => edit(collection)), button('Delete', async () => {
+          if (confirm('Delete this collection? Run history is retained.')) {
+            await api('/collections/' + collection.id, 'DELETE');
+            await load();
+          }
+        }))
+      ]), 'No collections yet'), editor);
+    if (collections.length && current().environments.length) {
+      workspace.after(panel('Run API collection', fields(field('Environment', target), field('Collection', choice), writes.label,
+        button('Queue API run', async () => {
+          await api(projectPath() + '/api-runs', 'POST', { environment: target.value, collection: choice.value, allowWrites: writes.control.checked });
+          await load();
+        }, 'primary'))), history);
+    } else workspace.after(history);
+    history.append(panel('API run history', ...current().jobs.filter(job => job.kind === 'api').map(job => {
+      const actions = row(badge(job.status));
+      if (['queued','running'].includes(job.status)) actions.append(cancel(job));
+      return panel(date(job.created), actions, table(['Request', 'HTTP', 'Result', 'Duration', 'Assertions'],
+        results.filter(result => result.job === job.id).map(result => [
+          result.method + ' ' + result.name, String(result.httpStatus ?? '—'), badge(result.status), result.duration + ' ms',
+          result.error || result.checks.map(check => (check.passed ? '✓ ' : '✗ ') + check.name).join(' · ')
+        ]), 'No responses recorded'));
+    })));
+  }).catch(error => { if (workspace.isConnected) workspace.replaceChildren(el('p', error.message)); });
+}
+function qualityStudio() {
+  const environment = environmentSelect();
+  const engine = select(['chromium', 'firefox', 'webkit'].map(name => [name, name]));
+  const kind = select([['visual', 'Visual comparison'], ['accessibility', 'Accessibility scan']]);
+  const path = input('/');
+  const threshold = input('0.1', 'number');
+  threshold.step = '0.1';
+  const thresholdField = field('Maximum changed pixels (%)', threshold);
+  kind.onchange = () => { thresholdField.hidden = kind.value !== 'visual'; };
+  const launch = fields(field('Scan type', kind), field('Environment', environment), field('Path', path), field('Browser', engine), thresholdField,
+    button('Queue scan', async () => {
+      await api(projectPath() + '/quality/' + kind.value, 'POST', {
+        environment: environment.value, engine: engine.value, path: path.value,
+        ...(kind.value === 'visual' ? { maxDifference: threshold.valueAsNumber } : {})
+      });
+      await load();
+    }, 'primary'));
+  main.append(panel('Page checks', current().environments.length ? launch : el('p', 'Add an environment to scan a local page.', 'muted')));
+  const versions = panel('Approved baselines', el('p', 'Loading baseline history…', 'muted'));
+  main.append(versions);
+  void api<Array<{ version: number; path: string; engine: string; job: string; created: string }>>(projectPath() + '/baselines')
+    .then(items => {
+      if (versions.isConnected) versions.replaceChildren(el('h2', 'Approved baselines'),
+        table(['Path', 'Browser', 'Version', 'Approved', 'Image'], items.map(item => [
+          item.path, item.engine, String(item.version), date(item.created), link('Open snapshot', '/api/jobs/' + item.job + '/images/capture.png')
+        ]), 'No approved baselines'));
+    }).catch(() => { if (versions.isConnected) versions.replaceChildren(el('p', 'Baseline history unavailable')); });
+  for (const job of current().jobs.filter(job => ['visual','accessibility'].includes(job.kind))) {
+    const outcome = job.outcome;
+    const toolbar = row(badge(outcome?.status || job.status), el('span', date(job.created), 'muted'));
+    if (['running','queued'].includes(job.status)) toolbar.append(cancel(job));
+    if (outcome) toolbar.append(link('Download report', '/api/jobs/' + job.id + '/quality-report'));
+    const title = (job.kind === 'visual' ? 'Visual' : 'Accessibility') + ' · ' + job.options?.path + ' · ' + job.options?.engine;
+    if (!outcome) {
+      main.append(panel(title, toolbar, el('p', job.error || '', 'muted')));
+      continue;
+    }
+    if (job.kind === 'visual') {
+      const preview = el('details');
+      preview.append(el('summary', 'Compare images'));
+      const images = el('div', '', 'image-comparison');
+      preview.append(images);
+      preview.ontoggle = () => {
+        if (!preview.open || images.childElementCount) return;
+        const show = (title: string, id: string, file: string) => {
+          const picture = el('img');
+          picture.alt = title + ' for ' + (job.options?.path || 'page');
+          picture.src = '/api/jobs/' + id + '/images/' + file;
+          const figure = el('figure');
+          figure.append(el('figcaption', title), picture);
+          images.append(figure);
+        };
+        if (job.baseline) show('Baseline v' + job.baseline.version, job.baseline.job, 'capture.png');
+        show('Current capture', job.id, 'capture.png');
+        if (outcome.files?.includes('diff.png')) show('Highlighted changes', job.id, 'diff.png');
+      };
+      if (outcome.files?.includes('capture.png')) toolbar.append(button('Approve as baseline', async () => {
+        if (!confirm('Approve this capture as a versioned baseline for this environment, path and browser?')) return;
+        const baseline = await api<{ version: number }>('/jobs/' + job.id + '/baseline', 'POST');
+        await load();
+        notify('Baseline version ' + baseline.version + ' approved');
+      }));
+      const caption = outcome.difference !== undefined
+        ? outcome.difference.toFixed(3) + '% changed · ' + outcome.maxDifference + '% allowed'
+        : outcome.error || 'Capture ready for baseline review';
+      main.append(panel(title, toolbar, el('p', caption, 'muted'), outcome.files?.includes('capture.png') ? preview : el('p', 'Capture removed by retention cleanup.', 'muted')));
+    } else {
+      main.append(panel(title, toolbar, el('p', outcome.count + ' violations · ' + outcome.manualReview + ' rules need manual review', 'muted'),
+        table(['Severity', 'Rule', 'Affected elements', 'Remediation'], (outcome.violations || []).map(rule => [
+          rule.impact || 'Unrated', rule.rule, String(rule.affected) + ' · ' + rule.nodes.map(node => node.target).join(' '), rule.help
+        ]), 'No automated violations found')));
+    }
+  }
 }
 function showTimeline(timeline: HTMLElement, events: TimelineEvent[]) {
   if (!events.length) { timeline.textContent = 'No events recorded'; return; }
@@ -389,6 +605,57 @@ function showTimeline(timeline: HTMLElement, events: TimelineEvent[]) {
   timeline.replaceChildren(el('h3', 'Bug Time Machine'), row(field('Timeline position', position), timestamp), history);
   update();
 }
+function insights() {
+  type History = { trends: Array<{ name: string; engine: string; passed: number; failed: number; runs: number;
+    inconsistent: boolean; regression: boolean; recent: Array<{ status: string; created: string }> }>;
+    recurring: Array<{ signature: string; error: string; count: number; first: string; latest: string; cases: Result[] }> };
+  const content = el('div');
+  content.append(el('p', 'Loading execution history…', 'muted'));
+  main.append(content);
+  void api<History>(projectPath() + '/insights').then(({ trends, recurring }) => {
+    if (!content.isConnected) return;
+    content.replaceChildren(panel('Flaky Test Detective',
+      el('p', 'Outcomes are compared for the same test revision, target, browser and execution settings.', 'muted'),
+      table(['Test', 'Browser', 'Evidence', 'Failure frequency', 'Recent attempts'], trends.map(item => [
+        item.name, item.engine, [item.inconsistent ? 'Mixed outcomes' : 'Consistent outcomes', ...(item.regression ? ['Latest attempt regressed'] : [])].join(' · '),
+        `${item.failed}/${item.failed + item.passed} (${item.runs} runs)`,
+        row(...item.recent.map(attempt => { const mark = badge(attempt.status); mark.title = date(attempt.created); return mark; }))
+      ]), 'Run a test repeatedly to see comparable history')),
+    panel('Recurring failures', table(['Signature', 'Failure', 'Occurrences', 'First seen', 'Latest', 'Evidence'], recurring.map(item => [
+      item.signature, item.error, String(item.count), date(item.first), date(item.latest),
+      row(...item.cases.map(item => link(item.engine, '/api/results/' + item.id + '/report')))
+    ]), 'No recurring failure signatures')));
+  }).catch(() => { if (content.isConnected) content.replaceChildren(el('p', 'Execution insights unavailable')); });
+}
+function investigation(result: Result) {
+  const content = el('div');
+  const controls = row(button('Investigate failure', async () => {
+    const data = await api<{ observations: string[]; hypotheses: string[]; provider?: string }>('/results/' + result.id + '/investigation');
+    const findings = el('div');
+    findings.append(el('h3', 'Observations'), ...data.observations.map(item => el('p', item)),
+      el('h3', 'Hypotheses'), ...data.hypotheses.map(item => el('p', item)));
+    if (data.provider) {
+      const model = el('p');
+      findings.append(button('Request optional model analysis', async () => {
+        if (!confirm('Send only browser, failure category, step type, timing, HTTP statuses and event counts to ' + data.provider + '?')) return;
+        const resultData = await api<{ hypothesis: string }>('/results/' + result.id + '/investigation/model', 'POST', { consent: true });
+        model.textContent = 'Model hypothesis · ' + resultData.hypothesis;
+      }), model);
+    }
+    content.replaceChildren(findings);
+  }));
+  if (result.locatorSuggestion) {
+    const suggestion = result.locatorSuggestion;
+    controls.append(el('span', `Step ${suggestion.index + 1} · suggested ${suggestion.target.by} “${suggestion.target.value}”`, 'muted'),
+      button('Apply locator as draft', async () => {
+        if (!confirm('Replace this locator and reopen the saved test for review?')) return;
+        await api('/results/' + result.id + '/approve-locator', 'POST', { approved: true });
+        await load();
+        notify('Locator updated. Review and approve the draft before running it.');
+      }));
+  }
+  return row(controls, content);
+}
 function resultsTable(results: Result[]) {
   return table(['Test', 'Browser', 'Status', 'Duration', 'Evidence'], results.map(result => {
     const details = el('details');
@@ -397,7 +664,7 @@ function resultsTable(results: Result[]) {
     details.append(open, el('p', result.error || 'No error captured', 'muted'), row(
       link('Report', '/api/results/' + result.id + '/report'),
       ...(result.artifacts || []).map(file => link(file, '/api/results/' + result.id + '/artifacts/' + file))
-    ), timeline);
+    ), ...(result.status === 'failed' ? [investigation(result)] : []), timeline);
     details.ontoggle = async () => {
       if (!details.open || timeline.childNodes.length) return;
       timeline.textContent = 'Loading timeline…';
@@ -409,6 +676,27 @@ function resultsTable(results: Result[]) {
     return [result.name + (result.attempt > 1 ? ' · attempt ' + result.attempt : ''), result.engine, badge(result.status),
       result.duration === undefined ? '—' : result.duration + ' ms', details];
   }), 'No matching cases yet');
+}
+function browserBattle(results: Result[]) {
+  const tests = new Map<string, Map<string, Result>>();
+  const engines = ['chromium', 'firefox', 'webkit'];
+  for (const result of results) {
+    const byBrowser = tests.get(result.test) || new Map<string, Result>();
+    const previous = byBrowser.get(result.engine);
+    if (!previous || previous.attempt < result.attempt) byBrowser.set(result.engine, result);
+    tests.set(result.test, byBrowser);
+  }
+  const comparisons = [...tests.values()].filter(test => test.size > 1);
+  if (!comparisons.length) return el('div');
+  const details = el('details');
+  details.append(el('summary', 'Browser Battle'), table(['Test', ...engines, 'Comparison'], comparisons.map(test => {
+    const results = [...test.values()];
+    return [results[0].name, ...engines.map(engine => {
+      const result = test.get(engine);
+      return result ? row(badge(result.status), link('Report', '/api/results/' + result.id + '/report')) : '—';
+    }), new Set(results.map(result => result.status + ':' + (result.category || ''))).size > 1 ? 'Different outcomes' : 'Same outcome'];
+  }), 'Run the same test in multiple browsers'));
+  return details;
 }
 function runs() {
   const { environments, tests, suites, jobs, results } = current();
@@ -444,7 +732,7 @@ function runs() {
       await api('/jobs/' + job.id + '/rerun', 'POST', { allowActions: actions.control.checked });
       await load();
     }));
-    return panel(date(job.created), toolbar, resultsTable(jobResults.filter(result =>
+    return panel(date(job.created), toolbar, browserBattle(jobResults), resultsTable(jobResults.filter(result =>
       (!status.value || result.status === status.value) && (result.name + ' ' + result.engine).toLowerCase().includes(search.value.toLowerCase()))));
   }));
   filtered(search, refresh);
@@ -460,7 +748,8 @@ function render() {
   }) : []));
   if (!data) { newProject(); return; }
   main.replaceChildren(el('h1', tab === 'Overview' ? data.project.name : tab));
-  ({ Overview: overview, Environments: environments, Discovery: discovery, Tests: tests, Suites: suites, Runs: runs })[tab]();
+  ({ Overview: overview, Environments: environments, Discovery: discovery, Tests: tests, Suites: suites, Runs: runs,
+    'API Studio': apiStudio, 'Visual & A11y': qualityStudio, Insights: insights })[tab]();
   if (data.jobs.some(job => ['queued','running'].includes(job.status))) {
     const live = el('div', '', 'timeline');
     live.id = 'live-events';

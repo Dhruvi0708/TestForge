@@ -9,15 +9,42 @@ const template = (title, content) => `<!doctype html><html lang="en">
 <main><h1>${title}</h1>${content}</main></html>`;
 const pages = {
   '/': template('TestForge fixture', '<p>Sample store for functional browser testing.</p><a href="/products">Browse products</a>'),
-  '/products': template('Products', '<p data-testid="product-list">Three products in stock.</p>'),
-  '/login': template('Login', '<form action="/api/login" method="post"><label>Email <input required name="email" type="email"></label><label>Password <input required name="password" type="password"></label><button>Sign in</button></form><p>Demo account: demo@example.test / fixture-only</p>'),
+  '/products': template('Products', '<p data-testid="product-list">Three products in stock.</p><a href="/signup"><img src="/fixture-image.svg" alt="Signup shortcut"></a>'),
+  '/login': template('Login', '<form action="/api/login" method="post"><label>Email <input required name="email" type="email"></label><label>Password <input required name="password" type="password"></label><button>Sign in</button></form><p>Demo account: demo@example.test / fixture-only</p><a href="/signup">Use signup</a>'),
   '/signup': template('Signup', '<form action="/api/signup" method="post"><label>Display name <input required name="name"></label><label>Email <input required name="email" type="email"></label><label>Age <input required name="age" type="number" min="18" max="120"></label><button>Create account</button></form>'),
   '/dashboard': template('Dashboard', '<p data-testid="summary">Loading summary…</p><script src="/fixture.js"></script>')
 };
 
-export function fixture() {
+export function fixture({ visualColor = () => 'navy', buttonName = () => 'Save changes now' } = {}) {
   return createServer(async (request, response) => {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/api/redirect') {
+      response.writeHead(302, { Location: '/api/health' }).end();
+      return;
+    }
+    if (pathname === '/quality-example') {
+      const content = `<div style="width:420px;height:240px;background:${visualColor()}"></div><img src="/fixture-image.svg"><button>${buttonName()}</button>`;
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(template('Quality example', content));
+      return;
+    }
+    if (pathname === '/fixture-image.svg') {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="19"/></svg>');
+      return;
+    }
+    if (pathname === '/api/health') {
+      let body = '';
+      for await (const chunk of request) {
+        body += chunk;
+        if (body.length > 65536) { response.writeHead(413).end(); return; }
+      }
+      let input = null;
+      try { if (body) input = JSON.parse(body); } catch { response.writeHead(400).end(); return; }
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        ok: true, method: request.method, query: new URL(request.url, 'http://127.0.0.1').searchParams.get('mode'),
+        token: request.headers.authorization || null, input
+      }));
+      return;
+    }
     if (request.method === 'POST' && ['/api/login','/api/signup'].includes(pathname)) {
       let body = '';
       for await (const chunk of request) {

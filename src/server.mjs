@@ -3,10 +3,16 @@ import { createReadStream } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
-import { definition, discoveryOptions, generate, id, localUrl, name, runOptions } from './model.mjs';
+import { browsers, definition, discoveryOptions, generate, id, localUrl, name, runOptions } from './model.mjs';
 import { openStore } from './store.mjs';
 import { createWorker } from './worker.mjs';
-import { exportScript, report } from './export.mjs';
+import { exportScript, exportSuite, report } from './export.mjs';
+import { apiVariables, collectionInput } from './api-testing.mjs';
+import { scanInput, scanKey, visualInput } from './quality.mjs';
+import { historyInsights, investigate, revision } from './insights.mjs';
+import { modelConfig, modelEvidence, modelInvestigation } from './investigator.mjs';
+import { draftFromInstructions } from './instructions.mjs';
+import { pruneArtifacts } from './artifacts.mjs';
 
 const projectInput = z.object({ name });
 const environmentInput = z.object({ name, url: z.string().max(2048), authorized: z.literal(true) });
@@ -32,6 +38,7 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true });
   const store = openStore(directory);
   const worker = createWorker(store, directory);
+  let cleaning = false;
   const streams = new Set();
   app.addHook('preClose', async () => {
     for (const stream of streams) stream.end();
@@ -86,12 +93,20 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const project = get('project', request.params.project);
     return store.update('project', project.id, projectInput.parse(request.body));
   });
+  app.post('/api/projects/:project/artifact-cleanup', async request => {
+    const project = get('project', request.params.project);
+    const { days, confirmed } = z.object({ days: z.number().int().min(1).max(3650), confirmed: z.boolean().default(false) }).parse(request.body);
+    if (cleaning) throw bad(409, 'Another cleanup is in progress');
+    cleaning = true;
+    try { return await pruneArtifacts(store, directory, project.id, days, confirmed); }
+    finally { cleaning = false; }
+  });
   app.get('/api/projects/:project', request => {
     const project = get('project', request.params.project);
     const jobs = store.list('job', project.id);
     return {
       project, environments: store.list('environment', project.id), tests: store.list('test', project.id),
-      suites: store.list('suite', project.id), jobs: jobs.map(({ cases, ...job }) => ({ ...job, caseCount: cases?.length })),
+      suites: store.list('suite', project.id), jobs: jobs.map(({ cases, requests, variables, ...job }) => ({ ...job, caseCount: cases?.length || requests?.length })),
       results: store.list('result', project.id), pages: store.list('page', project.id)
     };
   });
@@ -105,6 +120,120 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const environment = get('environment', request.params.environment, project.id);
     const input = environmentInput.parse(request.body);
     return store.update('environment', environment.id, { ...input, url: checkedUrl(input.url, port) });
+  });
+  app.get('/api/projects/:project/api-studio', request => {
+    const project = get('project', request.params.project);
+    return { collections: store.list('collection', project.id), results: store.list('api-result', project.id) };
+  });
+  app.get('/api/projects/:project/insights', request => historyInsights(store.list('result', get('project', request.params.project).id)));
+  app.get('/api/results/:result/investigation', request => {
+    const result = get('result', request.params.result);
+    if (result.status !== 'failed') throw bad(409, 'Investigation requires a failed attempt');
+    const events = eventsFor(result.job).filter(event => event.payload.result === result.id);
+    return { ...investigate(result, events), provider: modelConfig()?.provider };
+  });
+  app.post('/api/results/:result/investigation/model', async request => {
+    const result = get('result', request.params.result);
+    z.object({ consent: z.literal(true) }).parse(request.body);
+    const config = modelConfig();
+    if (result.status !== 'failed' || !config) throw bad(409, 'Failed case and server-side model configuration required');
+    const events = eventsFor(result.job).filter(event => event.payload.result === result.id);
+    try { return await modelInvestigation(config, modelEvidence(result, events)); }
+    catch { throw bad(424, 'Model unavailable. Local evidence and hypotheses are still available.'); }
+  });
+  app.post('/api/results/:result/approve-locator', request => {
+    const result = get('result', request.params.result);
+    const { approved } = z.object({ approved: z.literal(true) }).parse(request.body);
+    const test = get('test', result.test, result.project);
+    const suggestion = result.locatorSuggestion;
+    if (!approved || result.status !== 'failed' || !suggestion || result.revision !== revision(test)) {
+      throw bad(409, 'Suggestion is unavailable or the saved test has changed');
+    }
+    const steps = test.steps.map((step, index) => index === suggestion.index ? { ...step, target: suggestion.target } : step);
+    definition.parse({ ...test, steps });
+    return store.update('test', test.id, { steps, approved: false });
+  });
+  app.put('/api/environments/:environment/variables', request => {
+    const environment = get('environment', request.params.environment);
+    return store.update('environment', environment.id, { variables: apiVariables.parse(request.body) });
+  });
+  app.post('/api/projects/:project/collections', request => {
+    const project = get('project', request.params.project);
+    return store.add('collection', project.id, collectionInput.parse(request.body));
+  });
+  app.put('/api/collections/:collection', request => {
+    const collection = get('collection', request.params.collection);
+    return store.update('collection', collection.id, collectionInput.parse(request.body));
+  });
+  app.delete('/api/collections/:collection', (request, reply) => {
+    const collection = get('collection', request.params.collection);
+    store.remove('collection', collection.id);
+    return reply.code(204).send();
+  });
+  app.post('/api/projects/:project/api-runs', request => {
+    const project = get('project', request.params.project);
+    const input = z.object({ environment: id, collection: id, allowWrites: z.boolean().default(false) }).parse(request.body);
+    const target = get('environment', input.environment, project.id);
+    const collection = get('collection', input.collection, project.id);
+    if (!input.allowWrites && collection.requests.some(entry => entry.method !== 'GET')) throw bad(409, 'Authorize write requests for this run');
+    const job = enqueue(project.id, {
+      kind: 'api', environment: target.id, url: target.url, collection: collection.id,
+      requests: collection.requests, variables: target.variables || {}, options: { allowWrites: input.allowWrites }
+    });
+    return { id: job.id, status: job.status };
+  });
+  app.post('/api/projects/:project/quality/:kind', request => {
+    const project = get('project', request.params.project);
+    const kind = z.enum(['visual', 'accessibility']).parse(request.params.kind);
+    const { environment, ...options } = (kind === 'visual' ? visualInput : scanInput).parse(request.body);
+    const target = get('environment', environment, project.id);
+    const key = kind === 'visual' ? scanKey(environment, target.url, options) : undefined;
+    const baseline = key ? store.list('baseline', project.id).find(baseline => baseline.key === key) : undefined;
+    return enqueue(project.id, { kind, environment, url: target.url, options, baseline });
+  });
+  app.post('/api/projects/:project/recordings', request => {
+    const project = get('project', request.params.project);
+    const { environment, path, name: title } = scanInput.extend({ name, authorizedActions: z.literal(true) }).parse(request.body);
+    const target = get('environment', environment, project.id);
+    return enqueue(project.id, { kind: 'recording', environment, url: target.url, options: { path, name: title } });
+  });
+  app.post('/api/jobs/:job/finish-recording', (request, reply) => {
+    const job = get('job', request.params.job);
+    if (!worker.finishRecording(job)) throw bad(409, 'Recording is not active');
+    return reply.code(202).send({ accepted: true });
+  });
+  app.get('/api/projects/:project/baselines', request => {
+    const project = get('project', request.params.project);
+    return store.list('baseline', project.id);
+  });
+  app.post('/api/jobs/:job/baseline', request => {
+    if (cleaning) throw bad(409, 'Wait for artifact cleanup before approving a baseline');
+    const job = get('job', request.params.job);
+    if (job.kind !== 'visual' || job.status !== 'completed' || !job.outcome?.files.includes('capture.png')) {
+      throw bad(409, 'A completed capture is required');
+    }
+    const key = scanKey(job.environment, job.url, job.options);
+    return store.transaction(() => {
+      const versions = store.list('baseline', job.project).filter(baseline => baseline.key === key);
+      return versions.find(baseline => baseline.job === job.id) ||
+        store.add('baseline', job.project, { key, job: job.id, path: job.options.path, engine: job.options.engine,
+          viewport: job.options.viewport, version: (versions[0]?.version || 0) + 1 });
+    });
+  });
+  app.get('/api/jobs/:job/images/:file', (request, reply) => {
+    const job = get('job', request.params.job);
+    const { file } = request.params;
+    if (job.kind !== 'visual' || !['capture.png', 'diff.png'].includes(file) || !job.outcome?.files.includes(file)) {
+      throw bad(404, 'No such comparison image');
+    }
+    return reply.type('image/png').send(createReadStream(join(directory, 'quality', job.id, file)));
+  });
+  app.get('/api/jobs/:job/quality-report', (request, reply) => {
+    const job = get('job', request.params.job);
+    if (!['visual', 'accessibility'].includes(job.kind) || !job.outcome) throw bad(404, 'No quality report available');
+    return reply.header('Content-Disposition', 'attachment; filename="testforge-quality.json"').send({
+      id: job.id, kind: job.kind, created: job.created, options: job.options, baseline: job.baseline, ...job.outcome
+    });
   });
   app.post('/api/projects/:project/discovery', request => {
     const project = get('project', request.params.project);
@@ -125,6 +254,17 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
   app.post('/api/projects/:project/tests', request => {
     const project = get('project', request.params.project);
     return store.add('test', project.id, { ...definition.parse(request.body), origin: 'manual', approved: false });
+  });
+  app.post('/api/projects/:project/tests/from-instructions', request => {
+    const project = get('project', request.params.project);
+    const input = z.object({ name, instructions: z.string().max(6000) }).parse(request.body);
+    let test;
+    try { test = draftFromInstructions(input.name, input.instructions); }
+    catch (error) {
+      if (error instanceof ZodError) throw error;
+      throw bad(400, error instanceof SyntaxError ? 'Use valid JSON quoting in instruction values' : error.message);
+    }
+    return store.add('test', project.id, { ...test, approved: false });
   });
   app.patch('/api/tests/:test', request => {
     const test = get('test', request.params.test);
@@ -161,6 +301,17 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
   app.delete('/api/suites/:suite', (request, reply) => {
     store.remove('suite', get('suite', request.params.suite).id);
     return reply.code(204).send();
+  });
+  app.get('/api/suites/:suite/export', (request, reply) => {
+    const suite = get('suite', request.params.suite);
+    const { engines, timeout } = z.object({
+      engines: z.string().default(browsers.join(',')).transform(value => value.split(',')).pipe(z.array(z.enum(browsers)).min(1).max(3)),
+      timeout: z.coerce.number().int().min(2000).max(60000).default(15000)
+    }).parse(request.query);
+    const tests = [...new Set(suite.tests)].map(key => get('test', key, suite.project));
+    if (!tests.length || tests.some(test => !test.approved)) throw bad(409, 'Approve every test in the suite before exporting');
+    return reply.type('application/zip').header('Content-Disposition', 'attachment; filename="testforge-suite.zip"')
+      .send(exportSuite(tests.map(test => definition.parse(test)), [...new Set(engines)], timeout));
   });
   app.post('/api/projects/:project/runs', request => {
     const project = get('project', request.params.project);
