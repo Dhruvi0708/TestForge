@@ -5,9 +5,16 @@ import { randomUUID } from 'node:crypto';
 
 export function openStore(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(directory, 'testforge.sqlite'));
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
-  if (db.prepare('PRAGMA user_version').get().user_version === 0) db.exec(`
+  const owner = new DatabaseSync(join(directory, 'owner.sqlite'));
+  try { owner.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE'); }
+  catch (error) { owner.close(); throw new Error('The TestForge data directory already has an active owner or cannot be locked', { cause: error }); }
+  let db;
+  try {
+    db = new DatabaseSync(join(directory, 'testforge.sqlite'));
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version > 1) throw new Error('This database was created by a newer version of TestForge');
+    if (version === 0) db.exec(`
     BEGIN IMMEDIATE;
     CREATE TABLE records (
       kind TEXT NOT NULL, id TEXT PRIMARY KEY, project TEXT,
@@ -21,7 +28,12 @@ export function openStore(directory) {
     CREATE INDEX events_job ON events(job, seq);
     PRAGMA user_version = 1;
     COMMIT;
-  `);
+    `);
+  } catch (error) {
+    db?.close();
+    owner.close();
+    throw error;
+  }
   const read = row => row && ({ ...JSON.parse(row.payload), id: row.id, created: row.created, project: row.project });
   const statements = {
     insert: db.prepare('INSERT INTO records VALUES(?, ?, ?, ?, ?)'),
@@ -66,7 +78,9 @@ export function openStore(directory) {
       statements.event.run(job, new Date().toISOString(), type, JSON.stringify(payload));
     },
     events: (job, after = 0) => statements.events.all(job, after).map(row => ({ ...row, payload: JSON.parse(row.payload) })),
-    close: () => db.close()
+    close() {
+      try { db.close(); } finally { owner.close(); }
+    }
   };
   return store;
 }

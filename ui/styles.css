@@ -23,7 +23,7 @@
 }
 @layer components {
   body { @apply flex; }
-  aside { @apply sticky top-0 flex h-screen w-56 shrink-0 flex-col gap-3 border-r border-zinc-800 bg-[#191a20] p-4; }
+  aside { @apply sticky top-0 flex h-screen w-56 shrink-0 flex-col gap-3 overflow-y-auto border-r border-zinc-800 bg-[#191a20] p-4; }
   aside[hidden] { display: none; }
   .brand { @apply text-lg font-bold tracking-tight text-zinc-50; }
   .tagline { @apply mb-3 text-xs text-zinc-400; }
@@ -33,7 +33,8 @@
   nav button { @apply border-transparent bg-transparent text-left text-zinc-300; }
   nav button[aria-current="page"] { @apply bg-indigo-500/15 text-indigo-200; }
   .workspace { @apply min-w-0 flex-1; }
-  header { @apply flex h-14 items-center gap-4 border-b border-zinc-800 px-5 text-zinc-400; }
+  header { @apply flex min-h-14 flex-wrap items-center gap-2 border-b border-zinc-800 px-4 py-2 text-zinc-400 sm:gap-4; }
+  .skip-link { @apply absolute left-3 top-3 z-10 -translate-y-[250%] rounded bg-zinc-900 px-4 py-2 focus:translate-y-0; }
   main { @apply mx-auto max-w-7xl space-y-4 px-4 py-6 sm:px-7; }
   .panel { @apply mb-4 min-w-0 rounded-lg border border-zinc-800 bg-[#191a20] p-4; }
   .grid-panels { @apply grid gap-3 sm:grid-cols-2 xl:grid-cols-4; }
@@ -43,7 +44,8 @@
   .row { @apply mb-2 flex flex-wrap items-center gap-2; }
   .row label { @apply inline-flex items-center gap-2; }
   .fields { @apply mb-3 flex flex-wrap items-end gap-3; }
-  .fields label { @apply flex flex-col gap-1 text-xs text-zinc-400; }
+  .fields label { @apply flex min-w-0 max-w-full flex-col gap-1 text-xs text-zinc-400; }
+  .fields select, .fields input { @apply max-w-full; }
   .fields .check { @apply flex-row items-center pt-2 text-sm; }
   .primary { @apply border-indigo-500/50 bg-indigo-500/20 text-indigo-100; }
   .badge { @apply rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300; }

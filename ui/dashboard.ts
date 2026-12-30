@@ -21,6 +21,7 @@ const main = document.querySelector<HTMLElement>('#main')!;
 const notice = document.querySelector<HTMLElement>('#notice')!;
 const nav = document.querySelector<HTMLElement>('#navigation')!;
 const projectSelect = document.querySelector<HTMLSelectElement>('#projects')!;
+const refreshWorkspace = document.querySelector<HTMLButtonElement>('#refresh-workspace')!;
 const tabs = ['Overview', 'Environments', 'Discovery', 'Tests', 'Suites', 'Runs', 'API Studio', 'Visual & A11y', 'Insights'] as const;
 let tab: typeof tabs[number] = 'Overview';
 let selected = localStorage.getItem('testforge-project') || '';
@@ -28,6 +29,7 @@ let projects: Project[] = [];
 let data: Data | undefined;
 let stream: EventSource | undefined;
 let renderVersion = 0;
+let editing = false;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, content = '', css = '') {
   const node = document.createElement(tag);
@@ -119,6 +121,9 @@ function fields(...nodes: HTMLElement[]) {
 function table(headers: string[], rows: Array<Array<string | HTMLElement>>, empty: string) {
   if (!rows.length) return el('p', empty, 'muted');
   const wrap = el('div', '', 'table-wrap');
+  wrap.tabIndex = 0;
+  wrap.setAttribute('role', 'region');
+  wrap.setAttribute('aria-label', 'Table with columns ' + headers.join(', '));
   const node = el('table');
   node.createTHead().insertRow().append(...headers.map(header => {
     const cell = el('th', header);
@@ -143,6 +148,8 @@ async function load() {
     const next = selected ? await api<Data>('/projects/' + selected) : undefined;
     if (version !== renderVersion) return;
     stream?.close();
+    refreshWorkspace.hidden = true;
+    editing = false;
     data = next;
     projectSelect.replaceChildren(...projects.map(project => new Option(project.name, project.id)));
     projectSelect.disabled = !projects.length;
@@ -151,15 +158,23 @@ async function load() {
     render();
     const active = data?.jobs.find(job => ['running', 'queued'].includes(job.status));
     if (active) {
-      stream = new EventSource('/api/jobs/' + active.id + '/stream');
-      stream.onmessage = event => {
+      const connection = new EventSource('/api/jobs/' + active.id + '/stream');
+      stream = connection;
+      connection.onmessage = event => {
         const item = JSON.parse(event.data) as TimelineEvent;
         const live = main.querySelector('#live-events');
         if (!live) return;
         live.prepend(el('p', item.at.slice(11, 19) + '  ' + item.type + '  ' + JSON.stringify(item.payload)));
         while (live.children.length > 20) live.lastElementChild?.remove();
       };
-      stream.addEventListener('done', () => { stream?.close(); void load(); });
+      connection.addEventListener('done', () => {
+        connection.close();
+        if (stream !== connection) return;
+        if (editing) {
+          refreshWorkspace.hidden = false;
+          notify('A job finished. Save your changes or refresh to view the latest results.');
+        } else void load();
+      });
     }
   } catch (error) {
     main.replaceChildren(el('h1', 'Workspace unavailable'), button('Retry', load));
@@ -633,7 +648,7 @@ function investigation(result: Result) {
     const data = await api<{ observations: string[]; hypotheses: string[]; provider?: string }>('/results/' + result.id + '/investigation');
     const findings = el('div');
     findings.append(el('h3', 'Observations'), ...data.observations.map(item => el('p', item)),
-      el('h3', 'Hypotheses'), ...data.hypotheses.map(item => el('p', item)));
+      el('h3', 'Deterministic hypotheses'), ...data.hypotheses.map(item => el('p', item)));
     if (data.provider) {
       const model = el('p');
       findings.append(button('Request optional model analysis', async () => {
@@ -742,7 +757,12 @@ function runs() {
 }
 function render() {
   nav.replaceChildren(...(data ? tabs.map(item => {
-    const control = button(item, () => { tab = item; render(); });
+    const control = button(item, async () => {
+      tab = item;
+      if (!refreshWorkspace.hidden) await load();
+      else { editing = false; render(); }
+      main.focus();
+    });
     if (item === tab) control.setAttribute('aria-current', 'page');
     return control;
   }) : []));
@@ -758,6 +778,14 @@ function render() {
   }
 }
 projectSelect.onchange = () => { selected = projectSelect.value; tab = 'Overview'; void load(); };
+main.addEventListener('input', event => {
+  const target = event.target;
+  if (target instanceof HTMLInputElement && ['search', 'range'].includes(target.type)) return;
+  editing = true;
+});
+refreshWorkspace.onclick = () => {
+  if (!editing || confirm('Refresh results and discard unsaved changes on this page?')) void load();
+};
 document.querySelector<HTMLButtonElement>('#new-project')!.onclick = newProject;
 document.querySelector<HTMLButtonElement>('#toggle')!.onclick = event => {
   const sidebar = document.querySelector<HTMLElement>('#sidebar')!;

@@ -22,8 +22,9 @@ export function modelConfig(env = process.env) {
   if (!['ollama', 'openai-compatible'].includes(provider) || !model || model.length > 120) return;
   try {
     const endpoint = provider === 'ollama' ? localUrl(env.TESTFORGE_AI_URL || 'http://127.0.0.1:11434/api/chat') : new URL(env.TESTFORGE_AI_URL);
+    if (provider === 'openai-compatible' && endpoint.protocol === 'http:') localUrl(endpoint.href);
     if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
-        (provider === 'openai-compatible' && (endpoint.protocol !== 'https:' || !env.TESTFORGE_AI_KEY))) return;
+        (provider === 'openai-compatible' && (!['http:', 'https:'].includes(endpoint.protocol) || !env.TESTFORGE_AI_KEY))) return;
     return { provider, endpoint, model, key: provider === 'openai-compatible' ? env.TESTFORGE_AI_KEY : undefined };
   } catch {
     return;
@@ -31,12 +32,13 @@ export function modelConfig(env = process.env) {
 }
 
 let active = false;
-export async function modelInvestigation(config, evidence) {
+export async function modelInvestigation(config, evidence, { signal, timeoutMs = 15000, transport = fetch } = {}) {
   if (active) throw new Error('A model investigation is already running');
   active = true;
   try {
-    const response = await fetch(config.endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const response = await transport(config.endpoint, {
+      method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'Content-Type': 'application/json', ...(config.key ? { Authorization: 'Bearer ' + config.key } : {}) },
       body: JSON.stringify({
         model: config.model, stream: false,

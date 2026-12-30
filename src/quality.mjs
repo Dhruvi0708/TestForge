@@ -20,12 +20,11 @@ export const scanKey = (environment, url, options) => JSON.stringify([
   environment, new URL(url).origin, options.engine, options.path, options.viewport.width, options.viewport.height
 ]);
 
-export async function visualComparison(job, directory, signal) {
+export async function visualComparison(job, directory, folder, signal) {
   const capture = await withReadPage(job, signal, page => page.screenshot({
     animations: 'disabled', caret: 'hide', scale: 'css', timeout: 5000,
     mask: [page.locator('input,textarea,[contenteditable]')]
   }));
-  const folder = join(directory, 'quality', job.id);
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, 'capture.png'), capture);
   const result = { status: 'awaiting-baseline', files: ['capture.png'] };

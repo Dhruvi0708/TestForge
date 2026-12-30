@@ -1,4 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { mkdir } from 'node:fs/promises';
+
+async function docsScreenshot(page, name) {
+  if (process.env.TESTFORGE_DOC_SCREENSHOTS !== '1') return;
+  await mkdir('docs/screenshots', { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: 'docs/screenshots/' + name + '.png', animations: 'disabled' });
+}
 
 test('review generated tests, run fixture and download evidence from the dashboard', async ({ page }) => {
   await page.goto('/');
@@ -39,6 +47,7 @@ test('review generated tests, run fixture and download evidence from the dashboa
   const evidence = page.waitForEvent('download');
   await failed.getByRole('link', { name: 'Report' }).click();
   expect((await evidence).suggestedFilename()).toBe('testforge-report.md');
+  await docsScreenshot(page, 'fixture-failure');
 });
 
 test('API and quality studios persist real fixture results from the dashboard', async ({ page }) => {
@@ -59,6 +68,7 @@ test('API and quality studios persist real fixture results from the dashboard', 
   await page.getByRole('button', { name: 'Queue API run' }).click();
   const result = page.getByRole('row').filter({ hasText: 'GET Read fixture health' });
   await expect(result.getByText('passed', { exact: true })).toBeVisible({ timeout: 10000 });
+  await docsScreenshot(page, 'api-studio');
   await page.getByRole('button', { name: 'Visual & A11y' }).click();
   await page.getByLabel('Path', { exact: true }).fill('/quality-example');
   await page.getByRole('button', { name: 'Queue scan' }).click();
@@ -72,4 +82,21 @@ test('API and quality studios persist real fixture results from the dashboard', 
   await page.getByLabel('Path', { exact: true }).fill('/quality-example');
   await page.getByRole('button', { name: 'Queue scan' }).click();
   await expect(page.getByRole('cell', { name: 'image-alt', exact: true })).toBeVisible({ timeout: 15000 });
+});
+
+test('mobile workspace supports keyboard navigation and fits the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto('/');
+  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false');
+  const skip = page.getByRole('link', { name: 'Skip to workspace' });
+  await skip.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('main')).toBeFocused();
+  const menu = page.getByRole('button', { name: /Menu/ });
+  await menu.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Enter');
+  await expect(menu).toHaveAttribute('aria-expanded', 'true');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });

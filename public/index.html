@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to workspace</a>
   <aside id="sidebar">
     <a class="brand" href="/">TestForge</a>
     <p class="tagline">Find bugs before your users do.</p>
@@ -17,9 +18,9 @@
     <button id="new-project" type="button">New project</button>
   </aside>
   <div class="workspace">
-    <header><button id="toggle" type="button" aria-controls="sidebar" aria-expanded="true">☰ <span>Menu</span></button><span id="workspace-label">Local workspace</span></header>
+    <header><button id="toggle" type="button" aria-controls="sidebar" aria-expanded="true">☰ <span>Menu</span></button><span id="workspace-label">Local workspace</span><button id="refresh-workspace" type="button" hidden>Refresh results</button></header>
     <div id="notice" role="status" hidden></div>
-    <main id="main" aria-busy="true"><p>Loading workspace…</p></main>
+    <main id="main" tabindex="-1" aria-busy="true"><p>Loading workspace…</p></main>
   </div>
   <script type="module" src="/dashboard.js"></script>
 </body>

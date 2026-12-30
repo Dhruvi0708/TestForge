@@ -1,6 +1,7 @@
 {
   "name": "testforge",
-  "version": "1.0.0",
+  "version": "0.1.0-beta.1",
+  "private": true,
   "description": "Local-first browser QA and failure investigation",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
@@ -10,7 +11,8 @@
     "start": "node src/server.mjs",
     "fixture": "node fixture/site.mjs",
     "cli": "node src/cli.mjs",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "license": "MIT",
   "type": "module",

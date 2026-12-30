@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { createReadStream } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
 import { browsers, definition, discoveryOptions, generate, id, localUrl, name, runOptions } from './model.mjs';
@@ -12,7 +12,7 @@ import { scanInput, scanKey, visualInput } from './quality.mjs';
 import { historyInsights, investigate, revision } from './insights.mjs';
 import { modelConfig, modelEvidence, modelInvestigation } from './investigator.mjs';
 import { draftFromInstructions } from './instructions.mjs';
-import { pruneArtifacts } from './artifacts.mjs';
+import { evidenceFile, pruneArtifacts } from './artifacts.mjs';
 
 const projectInput = z.object({ name });
 const environmentInput = z.object({ name, url: z.string().max(2048), authorized: z.literal(true) });
@@ -37,7 +37,9 @@ function checkedUrl(input, port) {
 export async function createApp({ directory = resolve(process.env.DATA_DIR || 'data'), port = Number(process.env.PORT || 3470) } = {}) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true });
   const store = openStore(directory);
-  const worker = createWorker(store, directory);
+  let worker;
+  try { worker = createWorker(store, directory); }
+  catch (error) { store.close(); throw error; }
   let cleaning = false;
   const streams = new Set();
   app.addHook('preClose', async () => {
@@ -132,14 +134,19 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const events = eventsFor(result.job).filter(event => event.payload.result === result.id);
     return { ...investigate(result, events), provider: modelConfig()?.provider };
   });
-  app.post('/api/results/:result/investigation/model', async request => {
+  app.post('/api/results/:result/investigation/model', async (request, reply) => {
     const result = get('result', request.params.result);
     z.object({ consent: z.literal(true) }).parse(request.body);
     const config = modelConfig();
     if (result.status !== 'failed' || !config) throw bad(409, 'Failed case and server-side model configuration required');
     const events = eventsFor(result.job).filter(event => event.payload.result === result.id);
-    try { return await modelInvestigation(config, modelEvidence(result, events)); }
+    const controller = new AbortController();
+    const disconnect = () => controller.abort();
+    if (reply.raw.destroyed) disconnect();
+    else reply.raw.once('close', disconnect);
+    try { return await modelInvestigation(config, modelEvidence(result, events), { signal: controller.signal }); }
     catch { throw bad(424, 'Model unavailable. Local evidence and hypotheses are still available.'); }
+    finally { reply.raw.off('close', disconnect); }
   });
   app.post('/api/results/:result/approve-locator', request => {
     const result = get('result', request.params.result);
@@ -206,12 +213,14 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const project = get('project', request.params.project);
     return store.list('baseline', project.id);
   });
-  app.post('/api/jobs/:job/baseline', request => {
+  app.post('/api/jobs/:job/baseline', async request => {
     if (cleaning) throw bad(409, 'Wait for artifact cleanup before approving a baseline');
     const job = get('job', request.params.job);
     if (job.kind !== 'visual' || job.status !== 'completed' || !job.outcome?.files.includes('capture.png')) {
       throw bad(409, 'A completed capture is required');
     }
+    if (!await evidenceFile(directory, 'quality', job.id, 'capture.png') || cleaning ||
+        !store.get('job', job.id).outcome.files.includes('capture.png')) throw bad(409, 'Capture is unavailable');
     const key = scanKey(job.environment, job.url, job.options);
     return store.transaction(() => {
       const versions = store.list('baseline', job.project).filter(baseline => baseline.key === key);
@@ -220,13 +229,15 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
           viewport: job.options.viewport, version: (versions[0]?.version || 0) + 1 });
     });
   });
-  app.get('/api/jobs/:job/images/:file', (request, reply) => {
+  app.get('/api/jobs/:job/images/:file', async (request, reply) => {
     const job = get('job', request.params.job);
     const { file } = request.params;
     if (job.kind !== 'visual' || !['capture.png', 'diff.png'].includes(file) || !job.outcome?.files.includes(file)) {
       throw bad(404, 'No such comparison image');
     }
-    return reply.type('image/png').send(createReadStream(join(directory, 'quality', job.id, file)));
+    const path = await evidenceFile(directory, 'quality', job.id, file);
+    if (!path) throw bad(404, 'No such comparison image');
+    return reply.type('image/png').send(createReadStream(path));
   });
   app.get('/api/jobs/:job/quality-report', (request, reply) => {
     const job = get('job', request.params.job);
@@ -376,12 +387,13 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const events = eventsFor(job.id).filter(event => event.payload.result === result.id);
     return reply.type('text/plain').header('Content-Disposition', 'attachment; filename="testforge-report.md"').send(report(result, job, events));
   });
-  app.get('/api/results/:result/artifacts/:file', (request, reply) => {
+  app.get('/api/results/:result/artifacts/:file', async (request, reply) => {
     const result = get('result', request.params.result);
     const { file } = request.params;
     if (!['failure.png', 'trace.zip', 'run.webm'].includes(file) || !result.artifacts?.includes(file)) throw bad(404, 'No such artifact');
-    return reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename="${file}"`)
-      .send(createReadStream(join(directory, 'artifacts', result.id, file)));
+    const path = await evidenceFile(directory, 'artifacts', result.id, file);
+    if (!path) throw bad(404, 'No such artifact');
+    return reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename="${file}"`).send(createReadStream(path));
   });
   for (const [path, file, type] of [
     ['/', 'index.html', 'text/html; charset=utf-8'],
@@ -396,7 +408,8 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const port = Number(process.env.PORT || 3470);
   const app = await createApp({ port });
-  await app.listen({ host: process.env.TESTFORGE_CONTAINER === '1' ? '0.0.0.0' : '127.0.0.1', port });
+  try { await app.listen({ host: process.env.TESTFORGE_CONTAINER === '1' ? '0.0.0.0' : '127.0.0.1', port }); }
+  catch (error) { await app.close(); throw error; }
   console.log(`TestForge is running at http://127.0.0.1:${port}`);
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void app.close(); });
 }

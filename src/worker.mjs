@@ -1,27 +1,37 @@
-import { join } from 'node:path';
 import { discover, recordSession, runCase } from './browser.mjs';
 import { executeApi } from './api-testing.mjs';
 import { scanAccessibility, visualComparison } from './quality.mjs';
 import { comparisonScope, failureSignature, revision } from './insights.mjs';
 import { recordFinished } from './recorder.mjs';
+import { recoverEvidence, stageEvidence } from './artifacts.mjs';
 
 export function createWorker(store, directory) {
   let active, shuttingDown = false;
-  const finish = (job, status, error) => store.transaction(() => {
-    store.update('job', job.id, { status, error, ended: new Date().toISOString() });
+  recoverEvidence(store, directory);
+  function closeCases(job, reason) {
+    if (job.kind !== 'run') return;
+    const attempts = store.list('result', job.project).filter(result => result.job === job.id);
+    const started = new Set(attempts.map(result => result.test + ':' + result.engine));
+    for (const result of attempts.filter(result => result.status === 'running')) {
+      store.update('result', result.id, { status: 'cancelled', error: reason, artifacts: [] });
+      store.event(job.id, 'case-end', { result: result.id, status: 'cancelled' });
+    }
+    for (const { test, engine } of job.cases.filter(({ test, engine }) => !started.has(test.id + ':' + engine))) {
+      store.add('result', job.project, { job: job.id, test: test.id, name: test.name, engine, attempt: 1,
+        status: 'cancelled', error: reason, duration: 0, artifacts: [] });
+    }
+  }
+  const finish = (job, status, error, completion = () => ({})) => store.transaction(() => {
+    if (status !== 'completed') closeCases(job, error || 'Run cancelled');
+    store.update('job', job.id, { ...completion(), status, error, ended: new Date().toISOString() });
     store.event(job.id, 'job-end', { status, error });
   });
-  store.transaction(() => {
-    for (const job of store.all('job').filter(job => job.status === 'running')) {
-      for (const result of store.list('result', job.project).filter(result => result.job === job.id && result.status === 'running')) {
-        store.update('result', result.id, { status: 'cancelled', error: 'Worker restarted' });
-      }
-      finishInterrupted(job);
+  for (const job of store.all('job')) {
+    if (job.status === 'running') {
+      const materialized = job.outcome || job.draft;
+      finish(job, materialized ? 'completed' : 'failed', materialized ? undefined : 'Worker interrupted during execution');
     }
-  });
-  function finishInterrupted(job) {
-    store.update('job', job.id, { status: 'failed', error: 'Worker restarted during execution', ended: new Date().toISOString() });
-    store.event(job.id, 'job-end', { status: 'failed', error: 'Worker restarted during execution' });
+    if (job.status === 'queued' && job.kind === 'recording') finish(job, 'cancelled', 'Start a new recording after restart');
   }
   async function execute(job, signal) {
     const event = (type, data) => store.event(job.id, type, data);
@@ -29,22 +39,28 @@ export function createWorker(store, directory) {
       if (job.kind === 'discovery') {
         await discover(job, signal, event, page => store.add('page', job.project, { ...page, job: job.id, environment: job.environment }));
       } else if (job.kind === 'api') {
-        await executeApi(job, signal, outcome => {
+        await executeApi(job, signal, outcome => store.transaction(() => {
           store.add('api-result', job.project, { ...outcome, job: job.id, collection: job.collection });
           event('request-complete', { status: outcome.status, duration: outcome.duration, httpStatus: outcome.httpStatus });
-        });
+        }));
       } else if (job.kind === 'visual' || job.kind === 'accessibility') {
         const started = Date.now();
-        const outcome = job.kind === 'visual' ? await visualComparison(job, directory, signal) : await scanAccessibility(job, signal);
+        const outcome = job.kind === 'visual' ? await stageEvidence(directory, 'quality', job.id, working =>
+          visualComparison(job, directory, working, signal)) : await scanAccessibility(job, signal);
         if (!signal.aborted) {
-          store.update('job', job.id, { outcome: { ...outcome, duration: Date.now() - started } });
-          event('scan-complete', { status: outcome.status });
+          finish(job, 'completed', undefined, () => {
+            event('scan-complete', { status: outcome.status });
+            return { outcome: { ...outcome, duration: Date.now() - started } };
+          });
+          return;
         }
       } else if (job.kind === 'recording') {
         const steps = await recordSession(job, signal, data => event('step-recorded', data));
         if (steps.length) {
-          const draft = store.add('test', job.project, { name: job.options.name, origin: 'observed', steps, approved: false });
-          store.update('job', job.id, { draft: draft.id });
+          finish(job, 'completed', undefined, () => ({
+            draft: store.add('test', job.project, { name: job.options.name, origin: 'observed', steps, approved: false }).id
+          }));
+          return;
         }
       } else {
         const pending = job.cases.slice();
@@ -53,23 +69,25 @@ export function createWorker(store, directory) {
             const { test, engine } = pending.shift();
             for (let attempt = 1; attempt <= (job.options.retries || 0) + 1; attempt++) {
               if (signal.aborted) break;
-              const result = store.add('result', job.project, { job: job.id, test: test.id, name: test.name, engine, attempt, status: 'running',
-                scope: comparisonScope(job, test, engine), revision: revision(test) });
-              event('case-start', { result: result.id, name: test.name, engine, attempt });
-              const outcome = await runCase(job, test, engine, join(directory, 'artifacts', result.id), signal,
-                (type, details) => event(type, { result: result.id, ...details })).catch(() =>
+              const result = store.transaction(() => {
+                const entry = store.add('result', job.project, { job: job.id, test: test.id, name: test.name, engine, attempt, status: 'running',
+                  scope: comparisonScope(job, test, engine), revision: revision(test) });
+                event('case-start', { result: entry.id, name: test.name, engine, attempt });
+                return entry;
+              });
+              const outcome = await stageEvidence(directory, 'artifacts', result.id, working => runCase(job, test, engine, working, signal,
+                (type, details) => event(type, { result: result.id, ...details }))).catch(() =>
                 ({ status: 'failed', error: 'Worker could not record the result', category: 'execution', artifacts: [], duration: 0 }));
-              store.update('result', result.id, { ...outcome, signature: outcome.status === 'failed' ? failureSignature(outcome) : undefined,
-                steps: test.steps.map(({ value, ...step }) => step) });
-              event('case-end', { result: result.id, status: outcome.status, category: outcome.category });
+              store.transaction(() => {
+                store.update('result', result.id, { ...outcome, signature: outcome.status === 'failed' ? failureSignature(outcome) : undefined,
+                  steps: test.steps.map(({ value, ...step }) => step) });
+                event('case-end', { result: result.id, status: outcome.status, category: outcome.category });
+              });
               if (outcome.status !== 'failed') break;
             }
           }
           return;
         }));
-        for (const { test, engine } of pending) {
-          store.add('result', job.project, { job: job.id, test: test.id, name: test.name, engine, attempt: 1, status: 'cancelled', duration: 0, artifacts: [] });
-        }
       }
       finish(job, signal.aborted && signal.reason !== recordFinished ? 'cancelled' : 'completed');
     } catch {

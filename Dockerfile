@@ -7,4 +7,4 @@ COPY . .
 RUN npm run build && mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 3470
-CMD ["npm", "start"]
+CMD ["node", "src/server.mjs"]
