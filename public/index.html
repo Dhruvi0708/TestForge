@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#14151a">
+  <title>TestForge</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <a class="brand" href="/">TestForge</a>
+    <p class="tagline">Find bugs before your users do.</p>
+    <label for="projects">Project</label>
+    <select id="projects" aria-label="Project"></select>
+    <nav id="navigation" aria-label="Project navigation"></nav>
+    <button id="new-project" type="button">New project</button>
+  </aside>
+  <div class="workspace">
+    <header><button id="toggle" type="button" aria-controls="sidebar" aria-expanded="true">☰ <span>Menu</span></button><span id="workspace-label">Local workspace</span></header>
+    <div id="notice" role="status" hidden></div>
+    <main id="main" aria-busy="true"><p>Loading workspace…</p></main>
+  </div>
+  <script type="module" src="/dashboard.js"></script>
+</body>
+</html>

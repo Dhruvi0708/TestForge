@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  [hidden] { display: none !important; }
+  html { color-scheme: dark; }
+  body { @apply min-h-screen bg-[#14151a] text-sm text-zinc-200; font-family: Inter, system-ui, sans-serif; }
+  h1 { @apply mb-5 text-2xl font-semibold tracking-tight text-zinc-50; }
+  h2 { @apply mb-3 text-base font-semibold text-zinc-100; }
+  h3 { @apply my-2 font-semibold; }
+  a { @apply text-indigo-300 underline-offset-4 hover:underline; }
+  button, input, select { @apply min-h-8 rounded-md border border-zinc-700 bg-[#202129] px-3 py-1 text-sm text-zinc-100; }
+  button { @apply hover:border-indigo-400 hover:bg-[#27283a] disabled:cursor-not-allowed disabled:opacity-50; }
+  :focus-visible { @apply outline outline-2 outline-offset-2 outline-indigo-400; }
+  input[type="checkbox"] { @apply min-h-0 accent-indigo-400; }
+  table { @apply w-full border-collapse text-left; }
+  th, td { @apply border-b border-zinc-800 px-3 py-2 align-top; }
+  th { @apply font-medium text-zinc-400; }
+  summary { @apply cursor-pointer py-1 font-medium; }
+  time, code { @apply break-all font-mono text-xs; }
+}
+@layer components {
+  body { @apply flex; }
+  aside { @apply sticky top-0 flex h-screen w-56 shrink-0 flex-col gap-3 border-r border-zinc-800 bg-[#191a20] p-4; }
+  aside[hidden] { display: none; }
+  .brand { @apply text-lg font-bold tracking-tight text-zinc-50; }
+  .tagline { @apply mb-3 text-xs text-zinc-400; }
+  aside label { @apply text-xs text-zinc-400; }
+  aside select { @apply w-full; }
+  nav { @apply mb-2 flex flex-col gap-1; }
+  nav button { @apply border-transparent bg-transparent text-left text-zinc-300; }
+  nav button[aria-current="page"] { @apply bg-indigo-500/15 text-indigo-200; }
+  .workspace { @apply min-w-0 flex-1; }
+  header { @apply flex h-14 items-center gap-4 border-b border-zinc-800 px-5 text-zinc-400; }
+  main { @apply mx-auto max-w-7xl space-y-4 px-4 py-6 sm:px-7; }
+  .panel { @apply mb-4 min-w-0 rounded-lg border border-zinc-800 bg-[#191a20] p-4; }
+  .grid-panels { @apply grid gap-3 sm:grid-cols-2 xl:grid-cols-4; }
+  .metric { @apply mt-1 text-xl font-semibold text-zinc-50; }
+  .muted { @apply text-zinc-400; }
+  .table-wrap { @apply overflow-x-auto; }
+  .row { @apply mb-2 flex flex-wrap items-center gap-2; }
+  .row label { @apply inline-flex items-center gap-2; }
+  .fields { @apply mb-3 flex flex-wrap items-end gap-3; }
+  .fields label { @apply flex flex-col gap-1 text-xs text-zinc-400; }
+  .fields .check { @apply flex-row items-center pt-2 text-sm; }
+  .primary { @apply border-indigo-500/50 bg-indigo-500/20 text-indigo-100; }
+  .badge { @apply rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300; }
+  .badge[data-status="passed"], .badge[data-status="completed"], .badge[data-status="approved"] { @apply bg-emerald-900/50 text-emerald-200; }
+  .badge[data-status="failed"] { @apply bg-red-900/50 text-red-200; }
+  .badge[data-status="running"] { @apply bg-indigo-500/20 text-indigo-200; }
+  #notice { @apply m-4 rounded border border-indigo-400/50 bg-indigo-600/15 px-4 py-2; }
+  #notice[data-error="true"] { @apply border-red-400/50 bg-red-800/25 text-red-100; }
+  .step { @apply mb-2 rounded-md border border-zinc-800 p-3; }
+  .timeline { @apply max-h-[38rem] overflow-auto; }
+  @media (max-width: 640px) {
+    body { display: block; }
+    aside { position: static; width: 100%; height: auto; }
+    nav { flex-direction: row; flex-wrap: wrap; }
+  }
+}

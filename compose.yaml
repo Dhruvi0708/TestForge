@@ -1,0 +1,20 @@
+services:
+  testforge:
+    build: .
+    environment:
+      TESTFORGE_CONTAINER: "1"
+      DATA_DIR: /app/data
+    ports:
+      - "127.0.0.1:3470:3470"
+    volumes:
+      - testforge:/app/data
+    init: true
+  fixture:
+    image: node:24-bookworm
+    network_mode: "service:testforge"
+    depends_on: [testforge]
+    volumes:
+      - ./fixture:/fixture:ro
+    command: ["node", "/fixture/site.mjs"]
+volumes:
+  testforge:
