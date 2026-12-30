@@ -8,3 +8,4 @@
 - The fixture listens on a separate loopback port. The CLI uses the same HTTP API as the dashboard.
 - API collections, environment variable references, visual baselines, scan results and diagnostic evidence use the existing versioned store. Browser and API jobs share the durable queue. API requests use a bounded direct HTTP client, and browser scans reuse the restricted Playwright context.
 - Browser attempts store a test revision and a comparison scope. Failure signatures and step evidence support historical comparisons and reviewable suggestions.
+- A separate SQLite owner lock is held for the lifetime of the worker and automatically released on process termination. Startup reconciles staged and published evidence, closes missing attempts on interrupted jobs, and resumes untouched queued browser jobs. Completed results and event writes commit together. Approved baseline versions are recorded in a transaction.

@@ -4,6 +4,10 @@ Find bugs before your users do.
 
 TestForge is a local-first browser QA workbench. Discover routes and controls in a trusted local application, review generated tests, run them in Chromium, Firefox and WebKit, and investigate failures from real execution events.
 
+**Beta candidate `v0.1.0-beta.1`** · [Installation](docs/INSTALLATION.md) · [Release notes](CHANGELOG.md) · [CI status](https://github.com/Dhruvi0708/TestForge/actions)
+
+![TestForge showing a reproducible fixture failure and its recorded evidence](docs/screenshots/fixture-failure.png)
+
 ## Start locally
 
 Requires Node.js 24+.
@@ -47,3 +51,5 @@ npm run test:e2e
 TestForge is designed for one local operator testing trusted, authorized loopback sites. [Security model](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Feature tracker](docs/FEATURE_TRACKER.md) · [Next steps](docs/NEXT_STEPS.md)
 
 Use the [advanced testing guide](docs/ADVANCED_TESTING.md) for API collections, visual baselines, accessibility scans, portable suite exports, investigation and CI quality gates.
+
+For a short portfolio walkthrough, [run the demo with the fixture](docs/DEMO.md). See the [contribution guide](CONTRIBUTING.md) or [troubleshooting](docs/TROUBLESHOOTING.md).
