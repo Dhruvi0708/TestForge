@@ -1,0 +1,32 @@
+{
+  "name": "testforge",
+  "version": "1.0.0",
+  "description": "Local-first browser QA and failure investigation",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "tsc && tailwindcss -i ./ui/styles.css -o ./public/app.css --content \"./public/index.html,./ui/**/*.ts\" --minify",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "start": "node src/server.mjs",
+    "fixture": "node fixture/site.mjs",
+    "cli": "node src/cli.mjs",
+    "test:e2e": "playwright test"
+  },
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@playwright/test": "1.59.1",
+    "fastify": "5.12.10",
+    "tailwindcss": "3.4.19",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "16.5.0",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
