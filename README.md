@@ -6,6 +6,8 @@ TestForge is a local-first browser QA workbench. Discover routes and controls in
 
 **Beta candidate `v0.1.0-beta.1`** · [Installation](docs/INSTALLATION.md) · [Release notes](CHANGELOG.md) · [CI status](https://github.com/Dhruvi0708/TestForge/actions)
 
+[Download the TestForge project report (PDF)](https://raw.githubusercontent.com/Dhruvi0708/TestForge/main/docs/TestForge-Project-Report.pdf)
+
 ![TestForge showing a reproducible fixture failure and its recorded evidence](docs/screenshots/fixture-failure.png)
 
 ## Start locally
