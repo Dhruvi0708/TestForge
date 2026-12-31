@@ -22,5 +22,5 @@
 | Retention | Preview and user-confirmed cleanup for older browser and visual artifacts. Tests protect approved baselines, recent files and active runs. |
 | Beta recovery | Forced-process termination tests cover active and queued browser work, SQLite initialization, interrupted baseline changes, screenshot and trace staging, and evidence cleanup. |
 | Release verification | OS matrix and Compose smoke gates run on GitHub Actions. Follow the candidate commit in the [release checklist](RELEASE_CHECKLIST.md). |
-| Live Playground | Separate fixture-only dashboard, visitor workspaces, Chromium, discovery, API, axe and visual checks. Includes a Linux isolation smoke gate and Railway/Render deployment definitions. |
-| Recorded Playground | Interactive replay of captured fixture discovery, Chromium results, API assertions, accessibility findings and visual comparison. |
+| Live Playground | Separate fixture-only dashboard and visitor workspaces. Linux Docker CI verified Chromium network lock and real discovery, API, axe and visual checks. Railway/Render deployment definitions are ready for provider verification. |
+| Recorded Playground | [Public replay](https://dhruvi0708.github.io/TestForge/) of captured fixture discovery, Chromium results, API assertions, accessibility findings and visual comparison. Verified in Chromium. |

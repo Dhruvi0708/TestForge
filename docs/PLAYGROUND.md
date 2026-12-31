@@ -33,4 +33,6 @@ The smoke test starts a disposable session and verifies actual fixture discovery
 
 ## Recorded fallback
 
-The files in [replay/](../replay/) animate a captured local run. Visitors can browse discovered routes, scrub a real failure timeline, inspect API and accessibility results, and compare captured screenshots. The replay performs no browser execution. Regenerate it with `node scripts/record-playground.mjs` on a development machine with Chromium installed.
+The [public recorded replay](https://dhruvi0708.github.io/TestForge/) animates a captured local run. Visitors can browse discovered routes, scrub a real failure timeline, inspect API and accessibility results, and compare captured screenshots. The replay performs no browser execution. Regenerate its files with `node scripts/record-playground.mjs` on a development machine with Chromium installed.
+
+The Linux Docker smoke passed in [GitHub Actions](https://github.com/Dhruvi0708/TestForge/actions/runs/52967497956). A managed live endpoint still needs installation and end-to-end verification on the chosen provider.
