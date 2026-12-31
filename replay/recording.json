@@ -1,0 +1,107 @@
+{
+  "recordedAt": "2026-12-31T12:47:15.770Z",
+  "engine": "Chromium",
+  "pages": [
+    {
+      "path": "/quality-example",
+      "status": 200,
+      "elements": 6
+    },
+    {
+      "path": "/products",
+      "status": 200,
+      "elements": 6
+    },
+    {
+      "path": "/missing-help",
+      "status": 404,
+      "elements": 0
+    },
+    {
+      "path": "/dashboard",
+      "status": 200,
+      "elements": 5
+    },
+    {
+      "path": "/signup",
+      "status": 200,
+      "elements": 10
+    },
+    {
+      "path": "/login",
+      "status": 200,
+      "elements": 10
+    },
+    {
+      "path": "/",
+      "status": 200,
+      "elements": 7
+    }
+  ],
+  "drafts": 72,
+  "cases": [
+    {
+      "name": "Availability · /missing-help",
+      "status": "failed",
+      "duration": 776,
+      "error": "HTTP 404 during availability"
+    },
+    {
+      "name": "Availability · /products",
+      "status": "passed",
+      "duration": 193
+    }
+  ],
+  "events": [
+    {
+      "at": "2026-12-31T12:47:11.886Z",
+      "type": "case-start"
+    },
+    {
+      "at": "2026-12-31T12:47:12.016Z",
+      "type": "step-start",
+      "action": "availability"
+    },
+    {
+      "at": "2026-12-31T12:47:12.022Z",
+      "type": "network",
+      "status": 404
+    },
+    {
+      "at": "2026-12-31T12:47:12.024Z",
+      "type": "console"
+    },
+    {
+      "at": "2026-12-31T12:47:12.664Z",
+      "type": "case-end",
+      "status": "failed"
+    }
+  ],
+  "api": [
+    {
+      "name": "Summary",
+      "method": "GET",
+      "httpStatus": 503,
+      "status": "failed",
+      "duration": 2
+    },
+    {
+      "name": "Health",
+      "method": "GET",
+      "httpStatus": 200,
+      "status": "passed",
+      "duration": 4
+    }
+  ],
+  "accessibility": [
+    {
+      "rule": "image-alt",
+      "impact": "critical",
+      "help": "Images must have alternative text"
+    }
+  ],
+  "visual": {
+    "difference": 13.671875,
+    "pixels": 100800
+  }
+}

@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: testforge-playground
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.playground
+    healthCheckPath: /healthz
+    envVars:
+      - key: PLAYGROUND_PUBLIC_URL
+        sync: false
+      - key: PLAYGROUND_MAX_SESSIONS
+        value: "1"

@@ -30,6 +30,9 @@ let data: Data | undefined;
 let stream: EventSource | undefined;
 let renderVersion = 0;
 let editing = false;
+let playground = false;
+let fixtureVariant = 'baseline';
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, content = '', css = '') {
   const node = document.createElement(tag);
@@ -141,6 +144,7 @@ function table(headers: string[], rows: Array<Array<string | HTMLElement>>, empt
 
 async function load() {
   const version = ++renderVersion;
+  clearTimeout(pollTimer);
   try {
     projects = await api<Project[]>('/projects');
     if (version !== renderVersion) return;
@@ -158,6 +162,26 @@ async function load() {
     render();
     const active = data?.jobs.find(job => ['running', 'queued'].includes(job.status));
     if (active) {
+      if (playground) {
+        async function poll(jobId: string) {
+          try {
+            const state = await api<Data>(projectPath());
+            if (version !== renderVersion) return;
+            if (state.jobs.some(job => job.id === jobId && ['running', 'queued'].includes(job.status))) {
+              pollTimer = setTimeout(() => void poll(jobId), 2000);
+            } else if (editing) {
+              refreshWorkspace.hidden = false;
+              notify('A job finished. Save your changes or refresh to view the latest results.');
+            } else void load();
+          } catch (error) {
+            if (version !== renderVersion) return;
+            notify((error as Error).message, true);
+            refreshWorkspace.hidden = false;
+          }
+        }
+        pollTimer = setTimeout(() => void poll(active.id), 2000);
+        return;
+      }
       const connection = new EventSource('/api/jobs/' + active.id + '/stream');
       stream = connection;
       connection.onmessage = event => {
@@ -177,7 +201,8 @@ async function load() {
       });
     }
   } catch (error) {
-    main.replaceChildren(el('h1', 'Workspace unavailable'), button('Retry', load));
+    if (playground && (error as Error).message === 'Start a playground session') playgroundWelcome();
+    else main.replaceChildren(el('h1', 'Workspace unavailable'), button('Retry', load));
     notify((error as Error).message, true);
   } finally {
     if (version === renderVersion) main.setAttribute('aria-busy', 'false');
@@ -242,7 +267,8 @@ function overview() {
       String(failures.filter(result => result.engine === engine).length)
     ]), 'No results')),
     panel('Failure categories', table(['Category', 'Count'], [...categories].map(([category, count]) => [category, String(count)]), 'No failed cases')),
-    panel('Recent failures', resultsTable(failures.slice(0, 8))),
+    panel('Recent failures', resultsTable(failures.slice(0, 8))));
+  if (!playground) main.append(
     panel('Artifact retention', fields(field('Keep artifacts for (days)', days),
       button('Preview cleanup', () => cleanup(false)), button('Remove expired artifacts', async () => {
         if (confirm('Permanently remove eligible artifacts? Run records and approved baselines are retained.')) await cleanup(true);
@@ -281,7 +307,7 @@ function environments() {
   }
 }
 function environmentSelect() {
-  return select(current().environments.map(item => [item.id, item.name + ' · ' + item.url]));
+  return select(current().environments.map(item => [item.id, playground ? item.name : item.name + ' · ' + item.url]));
 }
 function discovery() {
   const { environments, jobs, pages } = current();
@@ -404,7 +430,7 @@ function tests() {
   });
   main.append(panel('Test library', fields(field('Search tests', search), field('State', state),
     button('New test', () => editor.replaceChildren(builder()), 'primary'), instructions), content), editor);
-  if (current().environments.length) {
+  if (!playground && current().environments.length) {
     const environment = environmentSelect();
     const testName = input();
     const path = input('/');
@@ -489,7 +515,8 @@ function apiStudio() {
       const requests = jsonInput(collection?.requests || [{ name: 'Read fixture health', method: 'GET', path: '/api/health', headers: {}, query: {}, expect: { status: 200 } }]);
       editor.replaceChildren(panel(collection ? 'Edit collection' : 'New collection',
         fields(field('Collection name', title)),
-        el('p', 'Each request accepts method, path, headers, query, body and expect. Use {{NAME}} for variables and expect.schema for a JSON response schema.', 'muted'),
+        el('p', playground ? 'Use GET /api/health or GET /api/summary. Up to three requests per collection. Credentials and custom headers are disabled.' :
+          'Each request accepts method, path, headers, query, body and expect. Use {{NAME}} for variables and expect.schema for a JSON response schema.', 'muted'),
         field('Requests (JSON)', requests),
         button('Save collection', async () => {
           await api(collection ? '/collections/' + collection.id : projectPath() + '/collections', collection ? 'PUT' : 'POST',
@@ -507,7 +534,7 @@ function apiStudio() {
         }))
       ]), 'No collections yet'), editor);
     if (collections.length && current().environments.length) {
-      workspace.after(panel('Run API collection', fields(field('Environment', target), field('Collection', choice), writes.label,
+      workspace.after(panel('Run API collection', fields(field('Environment', target), field('Collection', choice), ...(!playground ? [writes.label] : []),
         button('Queue API run', async () => {
           await api(projectPath() + '/api-runs', 'POST', { environment: target.value, collection: choice.value, allowWrites: writes.control.checked });
           await load();
@@ -526,9 +553,9 @@ function apiStudio() {
 }
 function qualityStudio() {
   const environment = environmentSelect();
-  const engine = select(['chromium', 'firefox', 'webkit'].map(name => [name, name]));
+  const engine = select((playground ? ['chromium'] : ['chromium', 'firefox', 'webkit']).map(name => [name, name]));
   const kind = select([['visual', 'Visual comparison'], ['accessibility', 'Accessibility scan']]);
-  const path = input('/');
+  const path = input(playground ? '/quality-example' : '/');
   const threshold = input('0.1', 'number');
   threshold.step = '0.1';
   const thresholdField = field('Maximum changed pixels (%)', threshold);
@@ -542,6 +569,16 @@ function qualityStudio() {
       await load();
     }, 'primary'));
   main.append(panel('Page checks', current().environments.length ? launch : el('p', 'Add an environment to scan a local page.', 'muted')));
+  if (playground) {
+    const variant = select([['baseline', 'Original'], ['changed', 'Intentional color change']], fixtureVariant);
+    main.append(panel('Visual fixture version',
+      el('p', 'Approve an Original capture of /quality-example, switch the version, then run another visual scan.', 'muted'),
+      fields(field('Fixture version', variant), button('Set fixture version', async () => {
+        const result = await api<{ variant: string }>('/playground/variant', 'POST', { variant: variant.value });
+        fixtureVariant = result.variant;
+        notify('Fixture version updated for your session.');
+      }))));
+  }
   const versions = panel('Approved baselines', el('p', 'Loading baseline history…', 'muted'));
   main.append(versions);
   void api<Array<{ version: number; path: string; engine: string; job: string; created: string }>>(projectPath() + '/baselines')
@@ -718,16 +755,16 @@ function runs() {
   const environment = environmentSelect();
   const suite = select([['','Choose individual tests'], ...suites.map(item => [item.id, item.name] as [string,string])]);
   const chosen = selections(tests.filter(test => test.approved));
-  const engines = ['chromium','firefox','webkit'].map(engine => ({ engine, ...check(engine, true) }));
+  const engines = (playground ? ['chromium'] : ['chromium','firefox','webkit']).map(engine => ({ engine, ...check(engine, true) }));
   const parallel = input('2', 'number');
   const timeout = input('15000', 'number');
   const video = check('Record video');
-  const actions = check('Allow interactions and write requests');
+  const actions = check(playground ? 'Allow fixture interactions' : 'Allow interactions and write requests');
   const retry = check('Retry read-only failures once');
   suite.onchange = () => { chosen.list.hidden = Boolean(suite.value); };
   main.append(panel('Run approved tests', !environments.length ? el('p', 'Add an environment first.', 'muted') :
-    fields(field('Environment', environment), field('Suite', suite), field('Parallel cases', parallel), field('Case timeout (ms)', timeout)),
-    chosen.list, row(...engines.map(item => item.label)), row(video.label, actions.label, retry.label),
+    fields(field('Environment', environment), field('Suite', suite), ...(!playground ? [field('Parallel cases', parallel), field('Case timeout (ms)', timeout)] : [])),
+    chosen.list, row(...engines.map(item => item.label)), playground ? row(actions.label) : row(video.label, actions.label, retry.label),
     button('Queue run', async () => {
       await api(projectPath() + '/runs', 'POST', {
         environment: environment.value, ...(suite.value ? { suite: suite.value } : { tests: chosen.keys() }),
@@ -743,7 +780,7 @@ function runs() {
     const jobResults = results.filter(result => result.job === job.id);
     const toolbar = row(badge(job.status), el('span', job.error || job.url, 'muted'));
     if (['running','queued'].includes(job.status)) toolbar.append(cancel(job));
-    else if (jobResults.some(result => result.status === 'failed')) toolbar.append(button('Rerun failed', async () => {
+    else if (!playground && jobResults.some(result => result.status === 'failed')) toolbar.append(button('Rerun failed', async () => {
       await api('/jobs/' + job.id + '/rerun', 'POST', { allowActions: actions.control.checked });
       await load();
     }));
@@ -756,7 +793,7 @@ function runs() {
   main.append(panel('Run history', fields(field('Search results', search), field('Status', status)), history));
 }
 function render() {
-  nav.replaceChildren(...(data ? tabs.map(item => {
+  nav.replaceChildren(...(data ? tabs.filter(item => !playground || item !== 'Environments').map(item => {
     const control = button(item, async () => {
       tab = item;
       if (!refreshWorkspace.hidden) await load();
@@ -774,7 +811,7 @@ function render() {
     const live = el('div', '', 'timeline');
     live.id = 'live-events';
     live.setAttribute('aria-live', 'polite');
-    main.append(panel('Live activity', live));
+    main.append(panel('Live activity', playground ? el('p', 'Running against the bundled fixture. Results appear when the job finishes.', 'muted') : live));
   }
 }
 projectSelect.onchange = () => { selected = projectSelect.value; tab = 'Overview'; void load(); };
@@ -792,4 +829,31 @@ document.querySelector<HTMLButtonElement>('#toggle')!.onclick = event => {
   sidebar.hidden = !sidebar.hidden;
   (event.currentTarget as HTMLButtonElement).setAttribute('aria-expanded', String(!sidebar.hidden));
 };
-void load();
+function playgroundWelcome() {
+  nav.replaceChildren();
+  data = undefined;
+  main.replaceChildren(el('h1', 'TestForge Live Playground'), panel('Try the bundled fixture',
+    el('p', 'Discover fixture pages, generate tests, run Chromium, and inspect API, accessibility and visual results. Each workspace expires after 15 minutes.', 'muted'),
+    button('Start playground session', async () => {
+      await api('/playground/session', 'POST', {});
+      await load();
+    }, 'primary')));
+  main.setAttribute('aria-busy', 'false');
+}
+async function initialize() {
+  try {
+    const response = await fetch('/api/playground');
+    if (response.ok) {
+      const status = await response.json() as { active: boolean; variant?: string };
+      playground = true;
+      fixtureVariant = status.variant || 'baseline';
+      document.querySelector<HTMLElement>('#playground-banner')!.hidden = false;
+      document.querySelector<HTMLButtonElement>('#new-project')!.hidden = true;
+      document.querySelector<HTMLElement>('#workspace-label')!.textContent = 'Fixture workspace';
+      projectSelect.disabled = true;
+      if (!status.active) { playgroundWelcome(); return; }
+    }
+  } catch { /* The local workspace does not require a playground endpoint. */ }
+  await load();
+}
+void initialize();

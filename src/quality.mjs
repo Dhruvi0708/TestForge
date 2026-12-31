@@ -20,11 +20,11 @@ export const scanKey = (environment, url, options) => JSON.stringify([
   environment, new URL(url).origin, options.engine, options.path, options.viewport.width, options.viewport.height
 ]);
 
-export async function visualComparison(job, directory, folder, signal) {
+export async function visualComparison(job, directory, folder, signal, policy) {
   const capture = await withReadPage(job, signal, page => page.screenshot({
     animations: 'disabled', caret: 'hide', scale: 'css', timeout: 5000,
     mask: [page.locator('input,textarea,[contenteditable]')]
-  }));
+  }), policy);
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, 'capture.png'), capture);
   const result = { status: 'awaiting-baseline', files: ['capture.png'] };
@@ -46,7 +46,7 @@ export async function visualComparison(job, directory, folder, signal) {
   };
 }
 
-export async function scanAccessibility(job, signal) {
+export async function scanAccessibility(job, signal, policy) {
   return withReadPage(job, signal, async page => {
     await page.evaluate(axe.source);
     return page.evaluate(async () => {
@@ -62,5 +62,5 @@ export async function scanAccessibility(job, signal) {
       return { status: results.violations.length ? 'failed' : 'passed', count: results.violations.length,
         manualReview: results.incomplete.length, version: results.testEngine.version, violations };
     });
-  });
+  }, policy);
 }

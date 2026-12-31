@@ -13,6 +13,7 @@ import { historyInsights, investigate, revision } from './insights.mjs';
 import { modelConfig, modelEvidence, modelInvestigation } from './investigator.mjs';
 import { draftFromInstructions } from './instructions.mjs';
 import { evidenceFile, pruneArtifacts } from './artifacts.mjs';
+import { allowedCollection, demoLimits, demoRoute, pages as fixturePages } from './playground-policy.mjs';
 
 const projectInput = z.object({ name });
 const environmentInput = z.object({ name, url: z.string().max(2048), authorized: z.literal(true) });
@@ -34,11 +35,23 @@ function checkedUrl(input, port) {
   } catch (error) { throw bad(400, error.message); }
 }
 
-export async function createApp({ directory = resolve(process.env.DATA_DIR || 'data'), port = Number(process.env.PORT || 3470) } = {}) {
+export async function createApp({ directory = resolve(process.env.DATA_DIR || 'data'), port = Number(process.env.PORT || 3470), playground } = {}) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024, forceCloseConnections: true });
   const store = openStore(directory);
   let worker;
-  try { worker = createWorker(store, directory); }
+  try {
+    if (playground) store.transaction(() => {
+      const project = store.add('project', null, { name: 'TestForge Live Playground' });
+      store.add('environment', project.id, { name: 'Bundled fixture', url: playground.origin + '/', authorized: true });
+      store.add('collection', project.id, { name: 'Fixture health and summary', requests: collectionInput.parse({
+        name: 'Fixture smoke', requests: [
+          { name: 'Health', method: 'GET', path: '/api/health', expect: { status: 200 } },
+          { name: 'Summary', method: 'GET', path: '/api/summary', expect: { status: 200 } }
+        ]
+      }).requests });
+    });
+    worker = createWorker(store, directory, playground);
+  }
   catch (error) { store.close(); throw error; }
   let cleaning = false;
   const streams = new Set();
@@ -54,6 +67,7 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     if (request.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(request.headers['sec-fetch-site'])) {
       throw bad(403, 'Cross-site requests are disabled');
     }
+    if (playground && !demoRoute(request.method, request.routeOptions.url)) throw bad(403, 'This operation is not available in the playground');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     reply.header('Cache-Control', 'no-store');
@@ -71,9 +85,11 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     return record;
   }
   function enqueue(project, payload) {
-    if (store.all('job').filter(job => job.status === 'queued').length >= 10) throw bad(409, 'The local queue is full');
+    const jobs = store.all('job');
+    if (playground && jobs.length >= demoLimits.jobs) throw bad(429, 'This playground session has used its job allowance');
+    if (jobs.filter(job => job.status === 'queued').length >= (playground ? 1 : 10)) throw bad(409, 'The queue is full');
     const job = store.transaction(() => {
-      const job = store.add('job', project, { ...payload, status: 'queued' });
+      const job = store.add('job', project, { ...payload, status: 'queued', variant: playground?.variant });
       store.event(job.id, 'queued', { kind: payload.kind });
       return job;
     });
@@ -84,6 +100,19 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const events = [];
     for (let batch = store.events(job); batch.length; batch = store.events(job, batch.at(-1).seq)) events.push(...batch);
     return events;
+  }
+  function ensureCapacity(project, kind) {
+    if (playground && store.list(kind, project).length >= demoLimits[kind + 's']) {
+      throw bad(429, 'This playground session has reached its ' + kind + ' limit');
+    }
+  }
+  function checkDemoSteps(steps) {
+    if (playground && (steps.length > demoLimits.steps || steps.some(step => step.path && !fixturePages.has(step.path)))) {
+      throw bad(403, 'Playground tests are limited to fixture paths and twelve steps');
+    }
+  }
+  function checkCollection(input) {
+    return playground ? allowedCollection(input, playground.origin) : input;
   }
   app.get('/api/health', () => ({ api: 'ok', storage: 'ok', worker: worker.status() }));
   app.get('/api/projects', () => store.list('project'));
@@ -132,7 +161,7 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const result = get('result', request.params.result);
     if (result.status !== 'failed') throw bad(409, 'Investigation requires a failed attempt');
     const events = eventsFor(result.job).filter(event => event.payload.result === result.id);
-    return { ...investigate(result, events), provider: modelConfig()?.provider };
+    return { ...investigate(result, events), provider: playground ? undefined : modelConfig()?.provider };
   });
   app.post('/api/results/:result/investigation/model', async (request, reply) => {
     const result = get('result', request.params.result);
@@ -166,11 +195,12 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
   });
   app.post('/api/projects/:project/collections', request => {
     const project = get('project', request.params.project);
-    return store.add('collection', project.id, collectionInput.parse(request.body));
+    ensureCapacity(project.id, 'collection');
+    return store.add('collection', project.id, checkCollection(collectionInput.parse(request.body)));
   });
   app.put('/api/collections/:collection', request => {
     const collection = get('collection', request.params.collection);
-    return store.update('collection', collection.id, collectionInput.parse(request.body));
+    return store.update('collection', collection.id, checkCollection(collectionInput.parse(request.body)));
   });
   app.delete('/api/collections/:collection', (request, reply) => {
     const collection = get('collection', request.params.collection);
@@ -182,6 +212,7 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const input = z.object({ environment: id, collection: id, allowWrites: z.boolean().default(false) }).parse(request.body);
     const target = get('environment', input.environment, project.id);
     const collection = get('collection', input.collection, project.id);
+    if (playground && input.allowWrites) throw bad(403, 'Playground API requests are read-only');
     if (!input.allowWrites && collection.requests.some(entry => entry.method !== 'GET')) throw bad(409, 'Authorize write requests for this run');
     const job = enqueue(project.id, {
       kind: 'api', environment: target.id, url: target.url, collection: collection.id,
@@ -194,6 +225,10 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const kind = z.enum(['visual', 'accessibility']).parse(request.params.kind);
     const { environment, ...options } = (kind === 'visual' ? visualInput : scanInput).parse(request.body);
     const target = get('environment', environment, project.id);
+    if (playground) {
+      if (!fixturePages.has(options.path) || options.engine !== 'chromium') throw bad(403, 'Choose a fixture path and Chromium');
+      if (kind === 'visual') options.viewport = { width: 1024, height: 720 };
+    }
     const key = kind === 'visual' ? scanKey(environment, target.url, options) : undefined;
     const baseline = key ? store.list('baseline', project.id).find(baseline => baseline.key === key) : undefined;
     return enqueue(project.id, { kind, environment, url: target.url, options, baseline });
@@ -250,6 +285,10 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     const project = get('project', request.params.project);
     const { environment, ...options } = discoveryInput.parse(request.body);
     const target = get('environment', environment, project.id);
+    if (playground) {
+      options.depth = Math.min(options.depth, 2);
+      options.limit = Math.min(options.limit, fixturePages.size);
+    }
     return enqueue(project.id, { kind: 'discovery', environment, url: target.url, options });
   });
   app.post('/api/projects/:project/generate', request => {
@@ -259,12 +298,16 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     if (job.kind !== 'discovery' || !terminal.has(job.status)) throw bad(409, 'Select a finished discovery');
     const generated = generate(store.list('page', project.id).filter(page => page.job === job.id));
     const existing = new Set(store.list('test', project.id).filter(test => test.source === key).map(test => test.generatedName));
-    return store.transaction(() => generated.filter(test => !existing.has(test.name)).map(test =>
+    const capacity = playground ? Math.max(0, demoLimits.tests - store.list('test', project.id).length) : generated.length;
+    return store.transaction(() => generated.filter(test => !existing.has(test.name)).slice(0, capacity).map(test =>
       store.add('test', project.id, { ...test, approved: false, source: key, generatedName: test.name })));
   });
   app.post('/api/projects/:project/tests', request => {
     const project = get('project', request.params.project);
-    return store.add('test', project.id, { ...definition.parse(request.body), origin: 'manual', approved: false });
+    const input = definition.parse(request.body);
+    ensureCapacity(project.id, 'test');
+    checkDemoSteps(input.steps);
+    return store.add('test', project.id, { ...input, origin: 'manual', approved: false });
   });
   app.post('/api/projects/:project/tests/from-instructions', request => {
     const project = get('project', request.params.project);
@@ -275,11 +318,14 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
       if (error instanceof ZodError) throw error;
       throw bad(400, error instanceof SyntaxError ? 'Use valid JSON quoting in instruction values' : error.message);
     }
+    ensureCapacity(project.id, 'test');
+    checkDemoSteps(test.steps);
     return store.add('test', project.id, { ...test, approved: false });
   });
   app.patch('/api/tests/:test', request => {
     const test = get('test', request.params.test);
     const { approved, ...changes } = patchTest.parse(request.body);
+    if (changes.steps) checkDemoSteps(changes.steps);
     if (Object.keys(changes).length && approved === true) throw bad(409, 'Save and review the edited test before approval');
     return store.update('test', test.id, { ...changes, approved: approved ?? (Object.keys(changes).length ? false : test.approved) });
   });
@@ -299,6 +345,7 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
   });
   app.post('/api/projects/:project/suites', request => {
     const project = get('project', request.params.project);
+    ensureCapacity(project.id, 'suite');
     const input = suiteInput.parse(request.body);
     input.tests.forEach(key => get('test', key, project.id));
     return store.add('suite', project.id, input);
@@ -332,6 +379,14 @@ export async function createApp({ directory = resolve(process.env.DATA_DIR || 'd
     if (!keys?.length) throw bad(400, 'Select tests or a non-empty suite');
     const selection = [...new Set(keys)].map(key => get('test', key, project.id));
     if (selection.some(test => !test.approved)) throw bad(409, 'Approve selected tests before running them');
+    if (playground) {
+      if (selection.length > demoLimits.cases || options.browsers.some(engine => engine !== 'chromium') || options.video || options.retries) {
+        throw bad(403, 'Choose up to four Chromium tests without video or retries');
+      }
+      for (const test of selection) checkDemoSteps(test.steps);
+      options.parallel = 1;
+      options.timeout = Math.min(options.timeout, 7000);
+    }
     if (options.allowActions && options.retries) throw bad(400, 'Retries require read-only execution');
     return enqueue(project.id, {
       kind: 'run', environment, url: target.url, options,

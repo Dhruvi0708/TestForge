@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>TestForge Recorded Playground</title>
+  <link rel="stylesheet" href="./replay.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="https://github.com/Dhruvi0708/TestForge">TestForge</a>
+    <a class="download" href="https://github.com/Dhruvi0708/TestForge/releases/tag/v0.1.0-beta.1">Download local version</a>
+  </header>
+  <main>
+    <p class="label">Recorded replay</p>
+    <h1>Explore a real TestForge run</h1>
+    <p>Inspect recorded Chromium, API, accessibility and visual results from the bundled fixture. This replay launches no new jobs.</p>
+    <p class="metadata" id="recorded"></p>
+    <nav aria-label="Replay steps" id="stages"></nav>
+    <section id="output" aria-labelledby="stage-title"><h2 id="stage-title">Loading recorded results…</h2></section>
+  </main>
+  <script type="module" src="./replay.js"></script>
+</body>
+</html>

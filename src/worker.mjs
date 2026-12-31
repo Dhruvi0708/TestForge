@@ -4,8 +4,9 @@ import { scanAccessibility, visualComparison } from './quality.mjs';
 import { comparisonScope, failureSignature, revision } from './insights.mjs';
 import { recordFinished } from './recorder.mjs';
 import { recoverEvidence, stageEvidence } from './artifacts.mjs';
+import { demoLimits } from './playground-policy.mjs';
 
-export function createWorker(store, directory) {
+export function createWorker(store, directory, playground) {
   let active, shuttingDown = false;
   recoverEvidence(store, directory);
   function closeCases(job, reason) {
@@ -34,19 +35,26 @@ export function createWorker(store, directory) {
     if (job.status === 'queued' && job.kind === 'recording') finish(job, 'cancelled', 'Start a new recording after restart');
   }
   async function execute(job, signal) {
+    const budget = playground && AbortSignal.timeout(demoLimits.deadlineMs);
+    if (budget) signal = AbortSignal.any([signal, budget]);
+    const policy = playground && { ...playground, variant: job.variant };
     const event = (type, data) => store.event(job.id, type, data);
     try {
+      if (policy && (job.url !== policy.origin + '/' || !['discovery','api','visual','accessibility','run'].includes(job.kind) ||
+        job.cases?.some(entry => entry.engine !== 'chromium') || job.options?.engine && job.options.engine !== 'chromium')) {
+        throw new Error('Job outside the playground fixture policy');
+      }
       if (job.kind === 'discovery') {
-        await discover(job, signal, event, page => store.add('page', job.project, { ...page, job: job.id, environment: job.environment }));
+        await discover(job, signal, event, page => store.add('page', job.project, { ...page, job: job.id, environment: job.environment }), policy);
       } else if (job.kind === 'api') {
         await executeApi(job, signal, outcome => store.transaction(() => {
           store.add('api-result', job.project, { ...outcome, job: job.id, collection: job.collection });
           event('request-complete', { status: outcome.status, duration: outcome.duration, httpStatus: outcome.httpStatus });
-        }));
+        }), policy);
       } else if (job.kind === 'visual' || job.kind === 'accessibility') {
         const started = Date.now();
         const outcome = job.kind === 'visual' ? await stageEvidence(directory, 'quality', job.id, working =>
-          visualComparison(job, directory, working, signal)) : await scanAccessibility(job, signal);
+          visualComparison(job, directory, working, signal, policy)) : await scanAccessibility(job, signal, policy);
         if (!signal.aborted) {
           finish(job, 'completed', undefined, () => {
             event('scan-complete', { status: outcome.status });
@@ -76,7 +84,7 @@ export function createWorker(store, directory) {
                 return entry;
               });
               const outcome = await stageEvidence(directory, 'artifacts', result.id, working => runCase(job, test, engine, working, signal,
-                (type, details) => event(type, { result: result.id, ...details }))).catch(() =>
+                (type, details) => event(type, { result: result.id, ...details }), policy)).catch(() =>
                 ({ status: 'failed', error: 'Worker could not record the result', category: 'execution', artifacts: [], duration: 0 }));
               store.transaction(() => {
                 store.update('result', result.id, { ...outcome, signature: outcome.status === 'failed' ? failureSignature(outcome) : undefined,
@@ -89,9 +97,11 @@ export function createWorker(store, directory) {
           return;
         }));
       }
-      finish(job, signal.aborted && signal.reason !== recordFinished ? 'cancelled' : 'completed');
+      if (budget?.aborted) finish(job, 'failed', 'Playground job exceeded its time limit');
+      else finish(job, signal.aborted && signal.reason !== recordFinished ? 'cancelled' : 'completed');
     } catch {
-      finish(job, signal.aborted ? 'cancelled' : 'failed', signal.aborted ? undefined : 'Browser worker failed. Ensure the required browsers are installed.');
+      if (budget?.aborted) finish(job, 'failed', 'Playground job exceeded its time limit');
+      else finish(job, signal.aborted ? 'cancelled' : 'failed', signal.aborted ? undefined : 'Browser worker failed. Ensure the required browsers are installed.');
     }
   }
   function kick() {

@@ -2,6 +2,7 @@ import { request as http } from 'node:http';
 import { request as https } from 'node:https';
 import { z } from 'zod';
 import { localUrl, name } from './model.mjs';
+import { allowedCollection, fixtureRequest } from './playground-policy.mjs';
 
 const variable = /^[A-Z][A-Z0-9_]{0,63}$/;
 const reference = /\{\{([A-Z][A-Z0-9_]{0,63})\}\}/g;
@@ -107,8 +108,9 @@ function send(url, method, headers, body, signal) {
   });
 }
 
-export async function executeApi(job, signal, save) {
+export async function executeApi(job, signal, save, policy) {
   const base = localUrl(job.url);
+  if (policy) allowedCollection({ requests: job.requests }, policy.origin);
   const variables = resolveValues(job.variables);
   for (const input of job.requests) {
     if (signal.aborted) break;
@@ -120,6 +122,7 @@ export async function executeApi(job, signal, save) {
       if (url.origin !== base.origin || url.username || url.password) throw new Error('Origin mismatch');
       if (input.method !== 'GET' && !job.options.allowWrites) throw new Error('Write permission required');
       for (const [key, value] of Object.entries(input.query)) url.searchParams.append(key, variables.expand(value));
+      if (policy) fixtureRequest(policy.origin, url.href, input.method);
       const headers = Object.fromEntries(Object.entries(input.headers).map(([key, value]) => [key.toLowerCase(), variables.expand(value)]));
       let body;
       if (input.body !== undefined) {

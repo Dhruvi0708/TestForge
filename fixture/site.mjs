@@ -15,15 +15,20 @@ const pages = {
   '/dashboard': template('Dashboard', '<p data-testid="summary">Loading summary…</p><script src="/fixture.js"></script>')
 };
 
-export function fixture({ visualColor = () => 'navy', buttonName = () => 'Save changes now' } = {}) {
+export function fixture({ visualColor = () => 'navy', buttonName = () => 'Save changes now', playground = false } = {}) {
   return createServer(async (request, response) => {
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+    if (playground && pathname === '/') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(template('Playground fixture',
+        '<p>A sample store with intentional defects.</p><a href="/products">Browse products</a> · <a href="/quality-example">Visual and accessibility fixture</a>'));
+      return;
+    }
     if (pathname === '/api/redirect') {
       response.writeHead(302, { Location: '/api/health' }).end();
       return;
     }
     if (pathname === '/quality-example') {
-      const content = `<div style="width:420px;height:240px;background:${visualColor()}"></div><img src="/fixture-image.svg"><button>${buttonName()}</button>`;
+      const content = `<div style="width:420px;height:240px;background:${visualColor(request)}"></div><img src="/fixture-image.svg"><button>${buttonName()}</button>`;
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(template('Quality example', content));
       return;
     }

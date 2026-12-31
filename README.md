@@ -52,4 +52,6 @@ TestForge is designed for one local operator testing trusted, authorized loopbac
 
 Use the [advanced testing guide](docs/ADVANCED_TESTING.md) for API collections, visual baselines, accessibility scans, portable suite exports, investigation and CI quality gates.
 
+See the [Live Playground deployment guide](docs/PLAYGROUND.md) for the isolated fixture mode and the recorded replay fallback.
+
 For a short portfolio walkthrough, [run the demo with the fixture](docs/DEMO.md). See the [contribution guide](CONTRIBUTING.md) or [troubleshooting](docs/TROUBLESHOOTING.md).

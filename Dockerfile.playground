@@ -1,0 +1,16 @@
+FROM node:24-bookworm AS launcher
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev && rm -rf /var/lib/apt/lists/*
+COPY deployment/browser-lock.c /tmp/browser-lock.c
+RUN gcc -Wall -Wextra -Werror -O2 /tmp/browser-lock.c -lseccomp -o /tmp/testforge-browser-lock
+
+FROM node:24-bookworm
+WORKDIR /app
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+COPY package.json package-lock.json ./
+RUN npm ci && npx playwright install --with-deps chromium
+COPY --from=launcher /tmp/testforge-browser-lock /usr/local/bin/testforge-browser-lock
+COPY . .
+RUN npm run build
+USER node
+EXPOSE 8080
+CMD ["node", "src/playground.mjs"]

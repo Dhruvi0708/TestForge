@@ -1,0 +1,22 @@
+name: Live Playground container
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  live-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker build -f Dockerfile.playground -t testforge-playground .
+      - name: Boot restricted Chromium and check real fixture workflows
+        run: |
+          docker run -d --name testforge-playground --network host --cap-drop ALL --security-opt no-new-privileges --memory 1536m --cpus 2 -e PORT=8080 -e PLAYGROUND_PUBLIC_URL=http://127.0.0.1:8080 testforge-playground
+          curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/healthz
+          docker exec testforge-playground /usr/local/bin/testforge-browser-lock --self-test
+          node scripts/playground-smoke.mjs http://127.0.0.1:8080
+      - if: always()
+        run: docker logs testforge-playground || true

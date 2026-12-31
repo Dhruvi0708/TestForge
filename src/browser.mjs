@@ -5,10 +5,14 @@ import { join } from 'node:path';
 import { classify, localUrl, routePath } from './model.mjs';
 import { sanitizeTrace } from './trace.mjs';
 import { attachRecorder, recordFinished } from './recorder.mjs';
+import { fixtureResponse } from './playground-policy.mjs';
 
 const actionTypes = new Set(['click', 'fill', 'select']);
 export const usesActions = test => test.steps.some(step => actionTypes.has(step.type));
 const blockedNavigation = status => status >= 300 && status < 400;
+const launch = (engine, options, policy) => playwright[engine].launch({
+  ...options, ...(policy?.browserLaunch || {})
+});
 
 function scopedUrl(input, base) {
   const url = new URL(input, base);
@@ -34,13 +38,17 @@ async function openPage(browser, base, options) {
     await context.routeWebSocket('**/*', socket => socket.close());
     await context.route('**/*', async route => {
       const request = route.request();
-      if (pending.size >= 80) {
+      if (pending.size >= (options.policy ? 8 : 80)) {
         await route.abort().catch(() => {});
         return;
       }
       pending.add(request);
       try {
         scopedUrl(request.url(), base);
+        if (options.policy) {
+          await route.fulfill(await fixtureResponse(options.policy, request.url(), request.method()));
+          return;
+        }
         if (!['GET', 'HEAD'].includes(request.method()) && !options.allowActions) throw new Error('Write requests disabled');
         const response = await route.fetch({ maxRedirects: 0, timeout: 5000 });
         try {
@@ -78,16 +86,16 @@ async function openPage(browser, base, options) {
   }
 }
 
-export async function withReadPage(job, signal, visit) {
+export async function withReadPage(job, signal, visit, policy) {
   signal.throwIfAborted();
   const base = localUrl(job.url);
-  const browser = await playwright[job.options.engine].launch({ timeout: 10000 });
+  const browser = await launch(job.options.engine, { timeout: 10000 }, policy);
   const stop = () => { void browser.close().catch(() => {}); };
   const budget = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
   budget.addEventListener('abort', stop, { once: true });
   try {
     budget.throwIfAborted();
-    const { page } = await openPage(browser, base, { event: () => {}, viewport: job.options.viewport });
+    const { page } = await openPage(browser, base, { event: () => {}, viewport: job.options.viewport, policy });
     const response = await page.goto(scopedUrl(job.options.path, base).href, { waitUntil: 'load', timeout: 7000 });
     if (!response?.ok()) throw new Error('Scan requires a successful local page response');
     const result = await visit(page);
@@ -206,9 +214,10 @@ async function suggestLocator(page, base, step) {
   if (best && (!second || best.score > second.score) && await locate(page, best.target).isVisible()) return best.target;
 }
 
-export async function discover(job, signal, event, savePage) {
+export async function discover(job, signal, event, savePage, policy) {
+  signal.throwIfAborted();
   const base = localUrl(job.url);
-  const browser = await playwright.chromium.launch();
+  const browser = await launch('chromium', { timeout: 10000 }, policy);
   const abort = () => { void browser.close().catch(() => {}); };
   signal.addEventListener('abort', abort, { once: true });
   try {
@@ -217,7 +226,7 @@ export async function discover(job, signal, event, savePage) {
     while (pending.length && !signal.aborted) {
       const { path, depth } = pending.shift();
       const { page, context, issues } = await openPage(browser, base, {
-        event: (type, details) => event(type, { path, ...details })
+        event: (type, details) => event(type, { path, ...details }), policy
       });
       try {
         let status = 0;
@@ -283,7 +292,7 @@ export async function executeSteps(page, issues, base, test, event) {
   }
 }
 
-export async function runCase(job, test, engine, directory, signal, event) {
+export async function runCase(job, test, engine, directory, signal, event, policy) {
   const started = Date.now();
   const result = { duration: 0, artifacts: [], status: 'passed' };
   if (!job.options.allowActions && usesActions(test)) return { ...result, status: 'skipped', error: 'Explicit action permission required' };
@@ -296,12 +305,12 @@ export async function runCase(job, test, engine, directory, signal, event) {
   signal.addEventListener('abort', abort, { once: true });
   try {
     if (signal.aborted) return { ...result, status: 'cancelled' };
-    browser = await playwright[engine].launch({ timeout: Math.min(10000, job.options.timeout) });
+    browser = await launch(engine, { timeout: Math.min(10000, job.options.timeout) }, policy);
     if (signal.aborted) return { ...result, status: 'cancelled' };
     timer = setTimeout(() => { timedOut = true; abort(); }, Math.max(1, job.options.timeout - (Date.now() - started)));
     await mkdir(directory, { recursive: true });
-    ({ page, context, issues } = await openPage(browser, base, { ...job.options, directory, event }));
-    if (!job.options.allowActions) {
+    ({ page, context, issues } = await openPage(browser, base, { ...job.options, directory, event, policy }));
+    if (!job.options.allowActions && !policy) {
       await context.tracing.start({ screenshots: false, snapshots: false, sources: false });
       hasTimeline = true;
     }
