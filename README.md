@@ -52,6 +52,8 @@ TestForge is designed for one local operator testing trusted, authorized loopbac
 
 Use the [advanced testing guide](docs/ADVANCED_TESTING.md) for API collections, visual baselines, accessibility scans, portable suite exports, investigation and CI quality gates.
 
-Try the [Recorded Playground](https://dhruvi0708.github.io/TestForge/) to explore real fixture results and scrub a failure timeline. The replay launches no new jobs. To run the interactive fixture with real Chromium execution, see the [Live Playground deployment guide](docs/PLAYGROUND.md).
+Try the [Live Playground](https://testforge-live-playground.onrender.com/) to discover the bundled fixture, generate tests, and run Chromium, API, accessibility, and visual checks. The Free instance can take about a minute to wake up and supports one visitor session at a time.
+
+The [Recorded Playground](https://dhruvi0708.github.io/TestForge/) lets you explore real fixture results and scrub a failure timeline without launching a job. To host your own instance, see the [deployment guide](docs/PLAYGROUND.md).
 
 For a short portfolio walkthrough, [run the demo with the fixture](docs/DEMO.md). See the [contribution guide](CONTRIBUTING.md) or [troubleshooting](docs/TROUBLESHOOTING.md).
